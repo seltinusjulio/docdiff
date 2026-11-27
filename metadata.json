@@ -1,0 +1,6 @@
+{
+  "name": "LarasDoc",
+  "description": "Aplikasi perbandingan dokumen DOCX ringan, cepat, dan 100% offline dengan ekspor laporan PDF yang rapi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

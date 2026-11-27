@@ -1,0 +1,495 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeftRight, ChevronDown, ChevronUp, Link2, Search, Unlink2, X } from 'lucide-react';
+import type {
+  DiffOptions,
+  DiffResult,
+  DiffRow,
+  FilterType,
+  ParsedDocument,
+  ViewMode,
+} from '../types/diff';
+import { findSearchMatches, stepSearchMatchIndex } from '../utils/searchHelpers';
+import { ChangeSidebar } from './ChangeSidebar';
+import {
+  VirtualizedDiffViewport,
+  type VirtualizedDiffHandle,
+} from './VirtualizedDiffViewport';
+
+interface ComparisonWorkspaceProps {
+  docA: ParsedDocument;
+  docB: ParsedDocument;
+  diff: DiffResult;
+  options: DiffOptions;
+  recalculating: boolean;
+  mobileSidebarOpen: boolean;
+  onCloseMobileSidebar: () => void;
+  onChangeOptions: (next: DiffOptions) => void;
+  onSwapDocs: () => void;
+}
+
+const FILTER_OPTIONS: Array<{ id: FilterType; label: string }> = [
+  { id: 'all', label: 'Semua' },
+  { id: 'changes', label: 'Perubahan' },
+  { id: 'insert', label: 'Tambah' },
+  { id: 'delete', label: 'Hapus' },
+  { id: 'modify', label: 'Ubah' },
+];
+
+export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
+  docA,
+  docB,
+  diff,
+  options,
+  recalculating,
+  mobileSidebarOpen,
+  onCloseMobileSidebar,
+  onChangeOptions,
+  onSwapDocs,
+}) => {
+  const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const [syncScroll, setSyncScroll] = useState(true);
+  const [filter, setFilter] = useState<FilterType>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchOnlyMatches, setSearchOnlyMatches] = useState(false);
+  const [searchCursor, setSearchCursor] = useState<{ query: string; index: number }>({
+    query: '',
+    index: 0,
+  });
+  const [changeCursor, setChangeCursor] = useState<{ diff: DiffResult; index: number }>({
+    diff,
+    index: 0,
+  });
+
+  const viewportRef = useRef<VirtualizedDiffHandle>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const activeChangeIndex =
+    diff.changeRowIndices.length === 0
+      ? -1
+      : changeCursor.diff === diff
+        ? Math.min(Math.max(changeCursor.index, 0), diff.changeRowIndices.length - 1)
+        : 0;
+
+  // Step 1: Apply structural change-type filter
+  const typeFilteredRows = useMemo(() => {
+    if (filter === 'all') return diff.rows;
+    return diff.rows.filter((row) => {
+      if (filter === 'changes') return row.type !== 'equal';
+      return row.type === filter;
+    });
+  }, [diff.rows, filter]);
+
+  // Step 2: Optionally narrow visible rows to search hits when user toggles "Hanya hasil cocok"
+  const trimmedQuery = searchQuery.trim();
+  const visibleRows = useMemo(() => {
+    if (!trimmedQuery || !searchOnlyMatches) return typeFilteredRows;
+    const lower = trimmedQuery.toLowerCase();
+    return typeFilteredRows.filter((row) => {
+      const hayA = row.oldBlock?.text.toLowerCase() ?? '';
+      const hayB = row.newBlock?.text.toLowerCase() ?? '';
+      return hayA.includes(lower) || hayB.includes(lower);
+    });
+  }, [typeFilteredRows, trimmedQuery, searchOnlyMatches]);
+
+  // Step 3: Compute search match indices inside visibleRows for instant jump-to-match
+  const searchMatches = useMemo(
+    () => findSearchMatches(visibleRows, trimmedQuery),
+    [visibleRows, trimmedQuery],
+  );
+
+  const activeSearchMatchIdx =
+    !trimmedQuery || searchMatches.matchingRowIndices.length === 0
+      ? -1
+      : searchCursor.query === trimmedQuery
+        ? Math.min(Math.max(searchCursor.index, 0), searchMatches.matchingRowIndices.length - 1)
+        : 0;
+
+  // Auto-scroll DOM to first match whenever query or match set updates
+  useEffect(() => {
+    if (!trimmedQuery || searchMatches.matchingRowIndices.length === 0) return;
+    viewportRef.current?.scrollToFilteredIndex(searchMatches.matchingRowIndices[0]);
+  }, [trimmedQuery, searchMatches.matchingRowIndices]);
+
+  const jumpToSearchMatch = useCallback(
+    (delta: number) => {
+      const total = searchMatches.matchingRowIndices.length;
+      if (total === 0) return;
+      const next = stepSearchMatchIndex(activeSearchMatchIdx, delta, total);
+      setSearchCursor({ query: trimmedQuery, index: next });
+      const targetRowIdx = searchMatches.matchingRowIndices[next];
+      if (targetRowIdx !== undefined) {
+        viewportRef.current?.scrollToFilteredIndex(targetRowIdx);
+      }
+    },
+    [activeSearchMatchIdx, searchMatches.matchingRowIndices, trimmedQuery],
+  );
+
+  const activeSearchRowId = useMemo(() => {
+    if (
+      activeSearchMatchIdx < 0 ||
+      activeSearchMatchIdx >= searchMatches.matchingRowIndices.length
+    ) {
+      return null;
+    }
+    const rowIdx = searchMatches.matchingRowIndices[activeSearchMatchIdx];
+    return visibleRows[rowIdx]?.id ?? null;
+  }, [activeSearchMatchIdx, searchMatches.matchingRowIndices, visibleRows]);
+
+  const activeRowId = useMemo(() => {
+    if (activeChangeIndex < 0 || activeChangeIndex >= diff.changeRowIndices.length) return null;
+    const rawRowIdx = diff.changeRowIndices[activeChangeIndex];
+    return diff.rows[rawRowIdx]?.id ?? null;
+  }, [activeChangeIndex, diff]);
+
+  const jumpToChange = useCallback(
+    (nextChangeIdx: number) => {
+      const total = diff.changeRowIndices.length;
+      if (total === 0) return;
+      const wrapped = ((nextChangeIdx % total) + total) % total;
+      setChangeCursor({ diff, index: wrapped });
+
+      const rawRowIdx = diff.changeRowIndices[wrapped];
+      const targetRow = diff.rows[rawRowIdx];
+      if (!targetRow) return;
+
+      const posInVisible = visibleRows.findIndex((r) => r.id === targetRow.id);
+      if (posInVisible !== -1) {
+        viewportRef.current?.scrollToFilteredIndex(posInVisible);
+      } else {
+        setFilter('all');
+        setSearchOnlyMatches(false);
+        requestAnimationFrame(() => {
+          viewportRef.current?.scrollToFilteredIndex(rawRowIdx);
+        });
+      }
+    },
+    [diff, visibleRows],
+  );
+
+  // Keyboard shortcuts: Ctrl/Cmd+F focuses search bar; Alt+Down / Alt+Up steps changes
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (e.altKey && e.key === 'ArrowDown') {
+        e.preventDefault();
+        jumpToChange(activeChangeIndex + 1);
+      } else if (e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        jumpToChange(activeChangeIndex - 1);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [activeChangeIndex, jumpToChange]);
+
+  const handleRowSelect = useCallback(
+    (row: DiffRow) => {
+      if (row.changeIndex >= 0) {
+        setChangeCursor({ diff, index: row.changeIndex });
+      }
+    },
+    [diff],
+  );
+
+  const clearSearch = useCallback(() => {
+    setSearchQuery('');
+    setSearchOnlyMatches(false);
+    setSearchCursor({ query: '', index: 0 });
+  }, []);
+
+  const totalChanges = diff.changeRowIndices.length;
+  const totalMatchRows = searchMatches.matchingRowIndices.length;
+
+  return (
+    <div className="flex h-[calc(100vh-3.5rem)] min-h-[540px] w-full overflow-hidden bg-slate-50">
+      <ChangeSidebar
+        diff={diff}
+        activeChangeIndex={activeChangeIndex}
+        options={options}
+        onChangeOptions={onChangeOptions}
+        onSelectChange={jumpToChange}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={onCloseMobileSidebar}
+      />
+
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Workspace Control Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2.5">
+          {/* Left group: View mode + Filter segmented controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* View Mode Toggle */}
+            <div
+              role="group"
+              aria-label="Mode tampilan perbandingan"
+              className="inline-flex items-center rounded-md bg-slate-100 p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('split')}
+                aria-pressed={viewMode === 'split'}
+                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  viewMode === 'split'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Berdampingan
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('unified')}
+                aria-pressed={viewMode === 'unified'}
+                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  viewMode === 'unified'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Terpadu
+              </button>
+            </div>
+
+            {/* Filter Tabs */}
+            <div
+              role="group"
+              aria-label="Filter jenis perubahan"
+              className="inline-flex items-center rounded-md bg-slate-100 p-0.5 overflow-x-auto max-w-full"
+            >
+              {FILTER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setFilter(opt.id)}
+                  aria-pressed={filter === opt.id}
+                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    filter === opt.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Right group: In-Document Search Bar + Swap + Change Stepper */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Search Bar with inline match counter & prev/next controls */}
+            <div className="flex h-8 items-center rounded-md border border-slate-200 bg-slate-50 focus-within:border-slate-900 focus-within:bg-white">
+              <div className="relative flex items-center">
+                <Search
+                  className="pointer-events-none ml-2.5 h-3.5 w-3.5 shrink-0 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  role="searchbox"
+                  aria-label="Cari teks dalam dokumen"
+                  placeholder="Cari teks... (Ctrl+F)"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      jumpToSearchMatch(e.shiftKey ? -1 : 1);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      clearSearch();
+                    }
+                  }}
+                  className="h-full w-36 bg-transparent px-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none sm:w-44"
+                />
+              </div>
+
+              {trimmedQuery && (
+                <div className="flex h-full items-center border-l border-slate-200 pl-1.5 pr-0.5">
+                  <span
+                    data-testid="search-match-counter"
+                    className={`px-1 font-mono text-[11px] tabular-nums whitespace-nowrap ${
+                      totalMatchRows === 0 ? 'text-rose-600' : 'text-slate-600'
+                    }`}
+                  >
+                    {totalMatchRows > 0
+                      ? `${activeSearchMatchIdx + 1}/${totalMatchRows}`
+                      : '0/0'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => jumpToSearchMatch(-1)}
+                    disabled={totalMatchRows === 0}
+                    aria-label="Hasil pencarian sebelumnya"
+                    title="Hasil sebelumnya (Shift+Enter)"
+                    className="flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35"
+                  >
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => jumpToSearchMatch(1)}
+                    disabled={totalMatchRows === 0}
+                    aria-label="Hasil pencarian berikutnya"
+                    title="Hasil berikutnya (Enter)"
+                    className="flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearSearch}
+                    aria-label="Bersihkan pencarian"
+                    title="Bersihkan pencarian (Esc)"
+                    className="flex h-6 w-6 items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Sync Scroll Toggle (visible in side-by-side mode on desktop) */}
+            {viewMode === 'split' && (
+              <button
+                type="button"
+                onClick={() => setSyncScroll((v) => !v)}
+                aria-pressed={syncScroll}
+                aria-label="Sinkronisasi gulir panel kiri dan kanan"
+                title={
+                  syncScroll
+                    ? 'Gulir sinkron aktif — klik untuk menggulir panel secara terpisah'
+                    : 'Gulir sinkron nonaktif — klik untuk menyinkronkan kedua panel'
+                }
+                className={`hidden md:inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  syncScroll
+                    ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                {syncScroll ? (
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Unlink2 className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>Sinkron</span>
+              </button>
+            )}
+
+            {/* Swap A/B */}
+            <button
+              type="button"
+              onClick={onSwapDocs}
+              disabled={recalculating}
+              aria-label="Tukar Dokumen A dan B"
+              title="Tukar Dokumen A dan B"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden xl:inline">Tukar A/B</span>
+            </button>
+
+            {/* Change Stepper */}
+            <div className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-white">
+              <button
+                type="button"
+                onClick={() => jumpToChange(activeChangeIndex - 1)}
+                disabled={totalChanges === 0}
+                aria-label="Perubahan sebelumnya"
+                title="Perubahan sebelumnya (Alt+Atas)"
+                className="flex h-full items-center px-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+              >
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <span className="border-x border-slate-200 px-2.5 font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap">
+                {totalChanges > 0 ? `${activeChangeIndex + 1} / ${totalChanges}` : '0 / 0'}
+              </span>
+              <button
+                type="button"
+                onClick={() => jumpToChange(activeChangeIndex + 1)}
+                disabled={totalChanges === 0}
+                aria-label="Perubahan berikutnya"
+                title="Perubahan berikutnya (Alt+Bawah)"
+                className="flex h-full items-center px-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+              >
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Filter / Search Status Strip */}
+        {(filter !== 'all' || trimmedQuery !== '' || recalculating) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-4 py-1.5 text-xs text-slate-600">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+              {recalculating ? (
+                <span>Menghitung ulang perbandingan...</span>
+              ) : trimmedQuery ? (
+                <span>
+                  Ditemukan{' '}
+                  <strong className="font-semibold text-slate-900">
+                    {totalMatchRows.toLocaleString('id-ID')} bagian
+                  </strong>{' '}
+                  ({searchMatches.totalOccurrences.toLocaleString('id-ID')} kemunculan) untuk &ldquo;
+                  {trimmedQuery}&rdquo;
+                </span>
+              ) : (
+                <span>
+                  Menampilkan {visibleRows.length.toLocaleString('id-ID')} dari{' '}
+                  {diff.rows.length.toLocaleString('id-ID')} bagian
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3">
+              {trimmedQuery && (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={searchOnlyMatches}
+                    onChange={(e) => setSearchOnlyMatches(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                  />
+                  <span>Hanya hasil cocok</span>
+                </label>
+              )}
+              {(filter !== 'all' || trimmedQuery !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilter('all');
+                    clearSearch();
+                  }}
+                  className="font-medium text-slate-700 underline-offset-2 hover:text-slate-900 hover:underline whitespace-nowrap"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Virtualized Diff Stream */}
+        <VirtualizedDiffViewport
+          ref={viewportRef}
+          rows={visibleRows}
+          viewMode={viewMode}
+          compareMode={options.mode}
+          syncScroll={syncScroll}
+          docAName={docA.fileName}
+          docBName={docB.fileName}
+          activeRowId={activeRowId}
+          activeSearchRowId={activeSearchRowId}
+          searchQuery={trimmedQuery}
+          onSelectRow={handleRowSelect}
+          onResetFilters={() => {
+            setFilter('all');
+            clearSearch();
+          }}
+        />
+      </main>
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+dist/
+coverage/
+.playwright-cli/
+rust-engine/
+public/
+package-lock.json

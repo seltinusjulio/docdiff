@@ -1,0 +1,787 @@
+import type {
+  BlockStyle,
+  DiffOptions,
+  DiffResult,
+  DiffRow,
+  DiffStats,
+  DocBlock,
+  WordSpan,
+} from '../types/diff';
+
+/**
+ * Deterministic 32-bit FNV-1a hash (mirrors Rust core) for O(1) paragraph comparison
+ * and Patience anchor matching on multi-thousand-paragraph DOCX files.
+ */
+export function fnv1aHash(str: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+export function normalizeText(text: string, options: Pick<DiffOptions, 'ignoreWhitespace' | 'ignoreCase'>): string {
+  let out = text;
+  if (options.ignoreWhitespace) {
+    out = out.replace(/\s+/g, ' ').trim();
+  } else {
+    out = out.replace(/\r\n/g, '\n').trimEnd();
+  }
+  if (options.ignoreCase) {
+    out = out.toLowerCase();
+  }
+  return out;
+}
+
+const ALIGN_LABELS: Record<NonNullable<BlockStyle['align']>, string> = {
+  left: 'Kiri',
+  center: 'Tengah',
+  right: 'Kanan',
+  justify: 'Rata Kanan-Kiri',
+};
+
+function formatByteSize(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+/**
+ * Compares formatting properties and embedded image binaries between two aligned blocks.
+ * Returns concise Indonesian change labels (empty if identical).
+ */
+export function describeStyleAndMediaChanges(oldBlock: DocBlock, newBlock: DocBlock): string[] {
+  const notes: string[] = [];
+  const a = oldBlock.style ?? {};
+  const b = newBlock.style ?? {};
+
+  if (Boolean(a.bold) !== Boolean(b.bold)) {
+    notes.push(b.bold ? 'Tebal ditambahkan' : 'Tebal dihapus');
+  }
+  if (Boolean(a.italic) !== Boolean(b.italic)) {
+    notes.push(b.italic ? 'Miring ditambahkan' : 'Miring dihapus');
+  }
+  if (Boolean(a.underline) !== Boolean(b.underline)) {
+    notes.push(b.underline ? 'Garis bawah ditambahkan' : 'Garis bawah dihapus');
+  }
+  if ((a.fontSizePt ?? null) !== (b.fontSizePt ?? null)) {
+    const from = a.fontSizePt ? `${a.fontSizePt}pt` : 'Standar';
+    const to = b.fontSizePt ? `${b.fontSizePt}pt` : 'Standar';
+    notes.push(`Ukuran ${from} → ${to}`);
+  }
+  if ((a.color ?? null) !== (b.color ?? null)) {
+    const from = a.color ?? 'Standar';
+    const to = b.color ?? 'Standar';
+    notes.push(`Warna ${from} → ${to}`);
+  }
+  if ((a.align ?? null) !== (b.align ?? null)) {
+    const from = a.align ? ALIGN_LABELS[a.align] : 'Kiri';
+    const to = b.align ? ALIGN_LABELS[b.align] : 'Kiri';
+    notes.push(`Perataan ${from} → ${to}`);
+  }
+  if ((a.fontFamily ?? null) !== (b.fontFamily ?? null)) {
+    const from = a.fontFamily ?? 'Standar';
+    const to = b.fontFamily ?? 'Standar';
+    notes.push(`Font ${from} → ${to}`);
+  }
+
+  if (oldBlock.image || newBlock.image) {
+    if (oldBlock.image && newBlock.image) {
+      if (oldBlock.image.hash !== newBlock.image.hash) {
+        notes.push(
+          `Gambar diperbarui (${formatByteSize(oldBlock.image.byteLength)} → ${formatByteSize(newBlock.image.byteLength)})`,
+        );
+      }
+    } else if (newBlock.image) {
+      notes.push(`Gambar ditambahkan (${newBlock.image.fileName})`);
+    } else if (oldBlock.image) {
+      notes.push(`Gambar dihapus (${oldBlock.image.fileName})`);
+    }
+  }
+
+  return notes;
+}
+
+/**
+ * Computes Longest Increasing Subsequence of unique matching (oldIdx, newIdx) anchors
+ * in O(K log K) time — Patience Diff core strategy.
+ */
+function findPatienceAnchors(
+  oldKeys: string[],
+  newKeys: string[],
+  oldHashes: Uint32Array,
+  newHashes: Uint32Array,
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+): Array<[number, number]> {
+  const oldMap = new Map<number, number>();
+  for (let i = aStart; i < aEnd; i++) {
+    const h = oldHashes[i];
+    if (oldMap.has(h)) {
+      oldMap.set(h, -1);
+    } else {
+      oldMap.set(h, i);
+    }
+  }
+
+  const newMap = new Map<number, number>();
+  for (let j = bStart; j < bEnd; j++) {
+    const h = newHashes[j];
+    if (newMap.has(h)) {
+      newMap.set(h, -1);
+    } else {
+      newMap.set(h, j);
+    }
+  }
+
+  const pairs: Array<[number, number]> = [];
+  for (let i = aStart; i < aEnd; i++) {
+    const h = oldHashes[i];
+    const oldPos = oldMap.get(h);
+    const newPos = newMap.get(h);
+    if (oldPos !== undefined && oldPos >= 0 && newPos !== undefined && newPos >= 0) {
+      if (oldKeys[oldPos] === newKeys[newPos]) {
+        pairs.push([oldPos, newPos]);
+      }
+    }
+  }
+
+  if (pairs.length === 0) return [];
+
+  const tails: number[] = [];
+  const prev = new Int32Array(pairs.length).fill(-1);
+
+  for (let i = 0; i < pairs.length; i++) {
+    const target = pairs[i][1];
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (pairs[tails[mid]][1] < target) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo > 0) {
+      prev[i] = tails[lo - 1];
+    }
+    tails[lo] = i;
+  }
+
+  const lis: Array<[number, number]> = [];
+  let curr = tails[tails.length - 1];
+  while (curr !== -1) {
+    lis.push(pairs[curr]);
+    curr = prev[curr];
+  }
+  lis.reverse();
+  return lis;
+}
+
+interface RawOp {
+  type: 'equal' | 'delete' | 'insert';
+  oldIdx: number;
+  newIdx: number;
+}
+
+function myersDiffRange(
+  oldKeys: string[],
+  newKeys: string[],
+  oldHashes: Uint32Array,
+  newHashes: Uint32Array,
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+  out: RawOp[],
+): void {
+  while (
+    aStart < aEnd &&
+    bStart < bEnd &&
+    oldHashes[aStart] === newHashes[bStart] &&
+    oldKeys[aStart] === newKeys[bStart]
+  ) {
+    out.push({ type: 'equal', oldIdx: aStart, newIdx: bStart });
+    aStart++;
+    bStart++;
+  }
+
+  const suffix: RawOp[] = [];
+  while (
+    aEnd > aStart &&
+    bEnd > bStart &&
+    oldHashes[aEnd - 1] === newHashes[bEnd - 1] &&
+    oldKeys[aEnd - 1] === newKeys[bEnd - 1]
+  ) {
+    aEnd--;
+    bEnd--;
+    suffix.push({ type: 'equal', oldIdx: aEnd, newIdx: bEnd });
+  }
+
+  const n = aEnd - aStart;
+  const m = bEnd - bStart;
+
+  if (n === 0) {
+    for (let j = bStart; j < bEnd; j++) {
+      out.push({ type: 'insert', oldIdx: -1, newIdx: j });
+    }
+  } else if (m === 0) {
+    for (let i = aStart; i < aEnd; i++) {
+      out.push({ type: 'delete', oldIdx: i, newIdx: -1 });
+    }
+  } else if (n * m <= 250_000) {
+    const maxD = n + m;
+    const offset = maxD;
+    const v = new Int32Array(2 * maxD + 1);
+    const trace: Int32Array[] = [];
+    let foundD = -1;
+
+    for (let d = 0; d <= maxD; d++) {
+      const vCopy = new Int32Array(2 * d + 1);
+      for (let k = -d; k <= d; k += 2) {
+        let x: number;
+        if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
+          x = v[offset + k + 1];
+        } else {
+          x = v[offset + k - 1] + 1;
+        }
+        let y = x - k;
+        while (
+          x < n &&
+          y < m &&
+          oldHashes[aStart + x] === newHashes[bStart + y] &&
+          oldKeys[aStart + x] === newKeys[bStart + y]
+        ) {
+          x++;
+          y++;
+        }
+        v[offset + k] = x;
+        vCopy[k + d] = x;
+        if (x >= n && y >= m) {
+          foundD = d;
+          break;
+        }
+      }
+      trace.push(vCopy);
+      if (foundD !== -1) break;
+    }
+
+    const revOps: RawOp[] = [];
+    let x = n;
+    let y = m;
+
+    for (let d = foundD; d > 0; d--) {
+      const prevV = trace[d - 1];
+      const prevOffset = d - 1;
+      const k = x - y;
+      let prevK: number;
+      if (k === -d || (k !== d && prevV[prevOffset + k - 1] < prevV[prevOffset + k + 1])) {
+        prevK = k + 1;
+      } else {
+        prevK = k - 1;
+      }
+
+      const prevX = prevV[prevOffset + prevK];
+      const prevY = prevX - prevK;
+
+      while (x > prevX && y > prevY) {
+        x--;
+        y--;
+        revOps.push({ type: 'equal', oldIdx: aStart + x, newIdx: bStart + y });
+      }
+
+      if (x === prevX) {
+        y--;
+        revOps.push({ type: 'insert', oldIdx: -1, newIdx: bStart + y });
+      } else {
+        x--;
+        revOps.push({ type: 'delete', oldIdx: aStart + x, newIdx: -1 });
+      }
+    }
+
+    while (x > 0 && y > 0) {
+      x--;
+      y--;
+      revOps.push({ type: 'equal', oldIdx: aStart + x, newIdx: bStart + y });
+    }
+
+    for (let i = revOps.length - 1; i >= 0; i--) {
+      out.push(revOps[i]);
+    }
+  } else {
+    for (let i = aStart; i < aEnd; i++) {
+      out.push({ type: 'delete', oldIdx: i, newIdx: -1 });
+    }
+    for (let j = bStart; j < bEnd; j++) {
+      out.push({ type: 'insert', oldIdx: -1, newIdx: j });
+    }
+  }
+
+  for (let i = suffix.length - 1; i >= 0; i--) {
+    out.push(suffix[i]);
+  }
+}
+
+function patienceDiffRecursive(
+  oldKeys: string[],
+  newKeys: string[],
+  oldHashes: Uint32Array,
+  newHashes: Uint32Array,
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+  out: RawOp[],
+): void {
+  while (
+    aStart < aEnd &&
+    bStart < bEnd &&
+    oldHashes[aStart] === newHashes[bStart] &&
+    oldKeys[aStart] === newKeys[bStart]
+  ) {
+    out.push({ type: 'equal', oldIdx: aStart, newIdx: bStart });
+    aStart++;
+    bStart++;
+  }
+
+  const suffix: RawOp[] = [];
+  while (
+    aEnd > aStart &&
+    bEnd > bStart &&
+    oldHashes[aEnd - 1] === newHashes[bEnd - 1] &&
+    oldKeys[aEnd - 1] === newKeys[bEnd - 1]
+  ) {
+    aEnd--;
+    bEnd--;
+    suffix.push({ type: 'equal', oldIdx: aEnd, newIdx: bEnd });
+  }
+
+  if (aStart === aEnd) {
+    for (let j = bStart; j < bEnd; j++) {
+      out.push({ type: 'insert', oldIdx: -1, newIdx: j });
+    }
+  } else if (bStart === bEnd) {
+    for (let i = aStart; i < aEnd; i++) {
+      out.push({ type: 'delete', oldIdx: i, newIdx: -1 });
+    }
+  } else {
+    const anchors = findPatienceAnchors(
+      oldKeys,
+      newKeys,
+      oldHashes,
+      newHashes,
+      aStart,
+      aEnd,
+      bStart,
+      bEnd,
+    );
+
+    if (anchors.length === 0) {
+      myersDiffRange(oldKeys, newKeys, oldHashes, newHashes, aStart, aEnd, bStart, bEnd, out);
+    } else {
+      let curA = aStart;
+      let curB = bStart;
+      for (const [anchorA, anchorB] of anchors) {
+        if (curA < anchorA || curB < anchorB) {
+          patienceDiffRecursive(
+            oldKeys,
+            newKeys,
+            oldHashes,
+            newHashes,
+            curA,
+            anchorA,
+            curB,
+            anchorB,
+            out,
+          );
+        }
+        out.push({ type: 'equal', oldIdx: anchorA, newIdx: anchorB });
+        curA = anchorA + 1;
+        curB = anchorB + 1;
+      }
+      if (curA < aEnd || curB < bEnd) {
+        patienceDiffRecursive(oldKeys, newKeys, oldHashes, newHashes, curA, aEnd, curB, bEnd, out);
+      }
+    }
+  }
+
+  for (let i = suffix.length - 1; i >= 0; i--) {
+    out.push(suffix[i]);
+  }
+}
+
+function tokenizeWords(text: string): string[] {
+  return text.match(/(\s+|[^\s\w]+|\w+)/g) ?? [];
+}
+
+function pushWordSpan(arr: WordSpan[], type: WordSpan['type'], text: string): void {
+  if (!text) return;
+  const last = arr[arr.length - 1];
+  if (last && last.type === type) {
+    last.text += text;
+  } else {
+    arr.push({ type, text });
+  }
+}
+
+function smoothWordSpans(spans: WordSpan[]): WordSpan[] {
+  const out: WordSpan[] = [];
+  for (let i = 0; i < spans.length; i++) {
+    const cur = spans[i];
+    const prev = out[out.length - 1];
+    const next = spans[i + 1];
+    if (
+      cur.type === 'equal' &&
+      /^\s+$/.test(cur.text) &&
+      prev &&
+      next &&
+      prev.type !== 'equal' &&
+      prev.type === next.type
+    ) {
+      prev.text += cur.text + next.text;
+      i++;
+    } else if (prev && prev.type === cur.type) {
+      prev.text += cur.text;
+    } else {
+      out.push({ ...cur });
+    }
+  }
+  return out;
+}
+
+/**
+ * Computes fine-grained word-level diff spans between two versions of a modified paragraph.
+ */
+export function computeWordDiff(
+  oldText: string,
+  newText: string,
+  options: Pick<DiffOptions, 'ignoreWhitespace' | 'ignoreCase'>,
+): { oldSpans: WordSpan[]; newSpans: WordSpan[]; unifiedSpans: WordSpan[]; similarity: number } {
+  const oldTokens = tokenizeWords(oldText);
+  const newTokens = tokenizeWords(newText);
+
+  const normToken = (tok: string): string => {
+    let t = tok;
+    if (options.ignoreWhitespace && /^\s+$/.test(t)) return ' ';
+    if (options.ignoreCase) t = t.toLowerCase();
+    return t;
+  };
+
+  const oldKeys = oldTokens.map(normToken);
+  const newKeys = newTokens.map(normToken);
+  const oldHashes = new Uint32Array(oldKeys.length);
+  const newHashes = new Uint32Array(newKeys.length);
+
+  for (let i = 0; i < oldKeys.length; i++) oldHashes[i] = fnv1aHash(oldKeys[i]);
+  for (let j = 0; j < newKeys.length; j++) newHashes[j] = fnv1aHash(newKeys[j]);
+
+  const ops: RawOp[] = [];
+  if (oldKeys.length * newKeys.length <= 160_000) {
+    myersDiffRange(oldKeys, newKeys, oldHashes, newHashes, 0, oldKeys.length, 0, newKeys.length, ops);
+  } else {
+    patienceDiffRecursive(
+      oldKeys,
+      newKeys,
+      oldHashes,
+      newHashes,
+      0,
+      oldKeys.length,
+      0,
+      newKeys.length,
+      ops,
+    );
+  }
+
+  const oldSpans: WordSpan[] = [];
+  const newSpans: WordSpan[] = [];
+  const unifiedSpans: WordSpan[] = [];
+  let equalChars = 0;
+
+  for (const op of ops) {
+    if (op.type === 'equal') {
+      const oldTok = oldTokens[op.oldIdx];
+      const newTok = newTokens[op.newIdx];
+      equalChars += oldTok.length;
+      pushWordSpan(oldSpans, 'equal', oldTok);
+      pushWordSpan(newSpans, 'equal', newTok);
+      pushWordSpan(unifiedSpans, 'equal', newTok);
+    } else if (op.type === 'delete') {
+      const tok = oldTokens[op.oldIdx];
+      pushWordSpan(oldSpans, 'delete', tok);
+      pushWordSpan(unifiedSpans, 'delete', tok);
+    } else {
+      const tok = newTokens[op.newIdx];
+      pushWordSpan(newSpans, 'insert', tok);
+      pushWordSpan(unifiedSpans, 'insert', tok);
+    }
+  }
+
+  const maxLen = Math.max(oldText.length, newText.length, 1);
+  const similarity = equalChars / maxLen;
+
+  return {
+    oldSpans: smoothWordSpans(oldSpans),
+    newSpans: smoothWordSpans(newSpans),
+    unifiedSpans: smoothWordSpans(unifiedSpans),
+    similarity,
+  };
+}
+
+function quickWordSimilarity(a: string, b: string): number {
+  const wordsA = a.toLowerCase().split(/\s+/).filter(Boolean);
+  const wordsB = b.toLowerCase().split(/\s+/).filter(Boolean);
+  if (wordsA.length === 0 && wordsB.length === 0) return 1;
+  if (wordsA.length === 0 || wordsB.length === 0) return 0;
+
+  const setA = new Set(wordsA);
+  let overlap = 0;
+  for (const w of wordsB) {
+    if (setA.has(w)) overlap++;
+  }
+  return (2 * overlap) / (wordsA.length + wordsB.length);
+}
+
+/**
+ * Main document diff entry point.
+ * - mode === 'text': fast text & table comparison (skips image-only blocks and ignores formatting diffs).
+ * - mode === 'full': compares text, tables, paragraph/run formatting styles, and embedded images.
+ */
+export function computeDocumentDiff(
+  rawOldBlocks: DocBlock[],
+  rawNewBlocks: DocBlock[],
+  options: DiffOptions = { mode: 'text', ignoreWhitespace: false, ignoreCase: false },
+): DiffResult {
+  const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const isFullMode = options.mode === 'full';
+
+  // In fast text-only mode, exclude standalone image blocks
+  const oldBlocks = isFullMode
+    ? rawOldBlocks
+    : rawOldBlocks.filter((b) => b.kind !== 'image');
+  const newBlocks = isFullMode
+    ? rawNewBlocks
+    : rawNewBlocks.filter((b) => b.kind !== 'image');
+
+  const buildKey = (b: DocBlock): string => {
+    if (b.kind === 'image' && b.image) {
+      return `@@IMG:${b.image.hash}`;
+    }
+    return normalizeText(b.text, options);
+  };
+
+  const oldKeys = oldBlocks.map(buildKey);
+  const newKeys = newBlocks.map(buildKey);
+
+  const oldHashes = new Uint32Array(oldKeys.length);
+  const newHashes = new Uint32Array(newKeys.length);
+  for (let i = 0; i < oldKeys.length; i++) oldHashes[i] = fnv1aHash(oldKeys[i]);
+  for (let j = 0; j < newKeys.length; j++) newHashes[j] = fnv1aHash(newKeys[j]);
+
+  const rawOps: RawOp[] = [];
+  patienceDiffRecursive(
+    oldKeys,
+    newKeys,
+    oldHashes,
+    newHashes,
+    0,
+    oldKeys.length,
+    0,
+    newKeys.length,
+    rawOps,
+  );
+
+  const rows: DiffRow[] = [];
+  const changeRowIndices: number[] = [];
+  let rowId = 0;
+  let equalCount = 0;
+  let addedCount = 0;
+  let removedCount = 0;
+  let modifiedCount = 0;
+  let styleOnlyCount = 0;
+  let imageChangeCount = 0;
+
+  let idx = 0;
+  while (idx < rawOps.length) {
+    const op = rawOps[idx];
+    if (op.type === 'equal') {
+      const oldBlock = oldBlocks[op.oldIdx];
+      const newBlock = newBlocks[op.newIdx];
+      const styleChanges = isFullMode ? describeStyleAndMediaChanges(oldBlock, newBlock) : [];
+
+      if (styleChanges.length > 0) {
+        const changeIndex = changeRowIndices.length;
+        changeRowIndices.push(rows.length);
+        rows.push({
+          id: rowId++,
+          type: 'modify',
+          oldBlock,
+          newBlock,
+          oldNumber: op.oldIdx + 1,
+          newNumber: op.newIdx + 1,
+          styleChanges,
+          isStyleOnlyChange: true,
+          changeIndex,
+        });
+        modifiedCount++;
+        styleOnlyCount++;
+        if (oldBlock.kind === 'image' || newBlock.kind === 'image') imageChangeCount++;
+      } else {
+        rows.push({
+          id: rowId++,
+          type: 'equal',
+          oldBlock,
+          newBlock,
+          oldNumber: op.oldIdx + 1,
+          newNumber: op.newIdx + 1,
+          changeIndex: -1,
+        });
+        equalCount++;
+      }
+      idx++;
+      continue;
+    }
+
+    const dels: number[] = [];
+    const ins: number[] = [];
+    while (idx < rawOps.length && rawOps[idx].type !== 'equal') {
+      if (rawOps[idx].type === 'delete') dels.push(rawOps[idx].oldIdx);
+      else ins.push(rawOps[idx].newIdx);
+      idx++;
+    }
+
+    const pairCount = Math.min(dels.length, ins.length);
+    for (let k = 0; k < pairCount; k++) {
+      const oldIdx = dels[k];
+      const newIdx = ins[k];
+      const oldBlock = oldBlocks[oldIdx];
+      const newBlock = newBlocks[newIdx];
+
+      // Pair two image blocks directly into a visual side-by-side image modification
+      if (oldBlock.kind === 'image' && newBlock.kind === 'image') {
+        const styleChanges = describeStyleAndMediaChanges(oldBlock, newBlock);
+        const changeIndex = changeRowIndices.length;
+        changeRowIndices.push(rows.length);
+        rows.push({
+          id: rowId++,
+          type: 'modify',
+          oldBlock,
+          newBlock,
+          oldNumber: oldIdx + 1,
+          newNumber: newIdx + 1,
+          styleChanges,
+          changeIndex,
+        });
+        modifiedCount++;
+        imageChangeCount++;
+        continue;
+      }
+
+      const sim =
+        oldBlock.kind !== 'image' && newBlock.kind !== 'image'
+          ? quickWordSimilarity(oldBlock.text, newBlock.text)
+          : 0;
+
+      if (sim >= 0.25) {
+        const wordDiff = computeWordDiff(oldBlock.text, newBlock.text, options);
+        const styleChanges = isFullMode ? describeStyleAndMediaChanges(oldBlock, newBlock) : [];
+        const changeIndex = changeRowIndices.length;
+        changeRowIndices.push(rows.length);
+        rows.push({
+          id: rowId++,
+          type: 'modify',
+          oldBlock,
+          newBlock,
+          oldNumber: oldIdx + 1,
+          newNumber: newIdx + 1,
+          oldSpans: wordDiff.oldSpans,
+          newSpans: wordDiff.newSpans,
+          unifiedSpans: wordDiff.unifiedSpans,
+          styleChanges: styleChanges.length > 0 ? styleChanges : undefined,
+          changeIndex,
+        });
+        modifiedCount++;
+      } else {
+        const delChangeIdx = changeRowIndices.length;
+        changeRowIndices.push(rows.length);
+        rows.push({
+          id: rowId++,
+          type: 'delete',
+          oldBlock,
+          oldNumber: oldIdx + 1,
+          changeIndex: delChangeIdx,
+        });
+        removedCount++;
+        if (oldBlock.kind === 'image') imageChangeCount++;
+
+        const insChangeIdx = changeRowIndices.length;
+        changeRowIndices.push(rows.length);
+        rows.push({
+          id: rowId++,
+          type: 'insert',
+          newBlock,
+          newNumber: newIdx + 1,
+          changeIndex: insChangeIdx,
+        });
+        addedCount++;
+        if (newBlock.kind === 'image') imageChangeCount++;
+      }
+    }
+
+    for (let k = pairCount; k < dels.length; k++) {
+      const oldIdx = dels[k];
+      const oldBlock = oldBlocks[oldIdx];
+      const changeIndex = changeRowIndices.length;
+      changeRowIndices.push(rows.length);
+      rows.push({
+        id: rowId++,
+        type: 'delete',
+        oldBlock,
+        oldNumber: oldIdx + 1,
+        changeIndex,
+      });
+      removedCount++;
+      if (oldBlock.kind === 'image') imageChangeCount++;
+    }
+
+    for (let k = pairCount; k < ins.length; k++) {
+      const newIdx = ins[k];
+      const newBlock = newBlocks[newIdx];
+      const changeIndex = changeRowIndices.length;
+      changeRowIndices.push(rows.length);
+      rows.push({
+        id: rowId++,
+        type: 'insert',
+        newBlock,
+        newNumber: newIdx + 1,
+        changeIndex,
+      });
+      addedCount++;
+      if (newBlock.kind === 'image') imageChangeCount++;
+    }
+  }
+
+  const endTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const totalChanges = addedCount + removedCount + modifiedCount;
+  const totalUnits = Math.max(equalCount + totalChanges, 1);
+  const similarityPercent =
+    rows.length === 0
+      ? 100
+      : Math.round(((equalCount + modifiedCount * 0.5) / totalUnits) * 1000) / 10;
+
+  const stats: DiffStats = {
+    totalRows: rows.length,
+    equalCount,
+    addedCount,
+    removedCount,
+    modifiedCount,
+    styleOnlyCount,
+    imageChangeCount,
+    totalChanges,
+    similarityPercent,
+    diffTimeMs: Math.max(1, Math.round((endTime - startTime) * 10) / 10),
+  };
+
+  return { rows, changeRowIndices, stats };
+}

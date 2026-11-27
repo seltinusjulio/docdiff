@@ -57,6 +57,7 @@ test('respects ignoreWhitespace and ignoreCase diff options', () => {
     mode: 'text',
     ignoreWhitespace: false,
     ignoreCase: false,
+    ignoreSoftHyphen: false,
   });
   assert.equal(strict.stats.totalChanges, 1);
 
@@ -64,16 +65,52 @@ test('respects ignoreWhitespace and ignoreCase diff options', () => {
     mode: 'text',
     ignoreWhitespace: true,
     ignoreCase: true,
+    ignoreSoftHyphen: false,
   });
   assert.equal(relaxed.stats.totalChanges, 0);
   assert.equal(relaxed.stats.similarityPercent, 100);
+});
+
+test('respects ignoreSoftHyphen at paragraph and word-diff levels', () => {
+  const oldDocs = makeBlocks([
+    'Ketentuan per\u00ADjanjian ini berlaku penuh.',
+    'Dokumen ke\u00ADsepakatan versi lama.',
+  ]);
+  const newDocs = makeBlocks([
+    'Ketentuan perjanjian ini berlaku penuh.',
+    'Dokumen kesepakatan versi baru.',
+  ]);
+
+  const strict = computeDocumentDiff(oldDocs, newDocs, {
+    mode: 'text',
+    ignoreWhitespace: false,
+    ignoreCase: false,
+    ignoreSoftHyphen: false,
+  });
+  assert.equal(strict.stats.totalChanges, 2);
+
+  const ignored = computeDocumentDiff(oldDocs, newDocs, {
+    mode: 'text',
+    ignoreWhitespace: false,
+    ignoreCase: false,
+    ignoreSoftHyphen: true,
+  });
+  assert.equal(ignored.stats.equalCount, 1);
+  assert.equal(ignored.stats.modifiedCount, 1);
+  assert.equal(ignored.stats.totalChanges, 1);
+
+  const modRow = ignored.rows.find((r) => r.type === 'modify');
+  assert.ok(modRow);
+  assert.ok(modRow.oldSpans?.some((s) => s.type === 'equal' && s.text.includes('kesepakatan')));
+  assert.ok(modRow.oldSpans?.some((s) => s.type === 'delete' && s.text === 'lama'));
+  assert.ok(modRow.newSpans?.some((s) => s.type === 'insert' && s.text === 'baru'));
 });
 
 test('computeWordDiff highlights exact inserted and deleted words and coalesces multi-word phrases', () => {
   const { unifiedSpans, oldSpans, newSpans } = computeWordDiff(
     'Pembayaran dilakukan dalam 14 hari kalender.',
     'Pembayaran dilakukan dalam 30 hari kerja.',
-    { ignoreWhitespace: false, ignoreCase: false },
+    { ignoreWhitespace: false, ignoreCase: false, ignoreSoftHyphen: false },
   );
 
   assert.ok(unifiedSpans.some((s) => s.type === 'delete' && s.text === '14'));
@@ -85,7 +122,7 @@ test('computeWordDiff highlights exact inserted and deleted words and coalesces 
   const phrase = computeWordDiff(
     'Dukungan melalui surat elektronik pada jam kerja operasional.',
     'Dukungan melalui telepon siaga dan kanal koordinasi langsung.',
-    { ignoreWhitespace: false, ignoreCase: false },
+    { ignoreWhitespace: false, ignoreCase: false, ignoreSoftHyphen: false },
   );
   assert.ok(
     phrase.oldSpans.some(
@@ -179,6 +216,7 @@ test('text mode ignores style-only diffs and standalone images, while full mode 
     mode: 'text',
     ignoreWhitespace: false,
     ignoreCase: false,
+    ignoreSoftHyphen: false,
   });
   assert.equal(textRes.rows.length, 1);
   assert.equal(textRes.stats.totalChanges, 0);
@@ -189,6 +227,7 @@ test('text mode ignores style-only diffs and standalone images, while full mode 
     mode: 'full',
     ignoreWhitespace: false,
     ignoreCase: false,
+    ignoreSoftHyphen: false,
   });
   assert.equal(fullRes.rows.length, 2);
   assert.equal(fullRes.stats.totalChanges, 2);

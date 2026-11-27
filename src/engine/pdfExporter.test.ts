@@ -13,6 +13,7 @@ test('exports PKS comparison (full mode with styles & images) to both split and 
     mode: 'full',
     ignoreWhitespace: false,
     ignoreCase: false,
+    ignoreSoftHyphen: false,
   });
 
   const splitSummary = exportComparisonToPdf(
@@ -59,6 +60,7 @@ test('exports clean 1-page PDF when comparing identical documents with changes-o
     mode: 'text',
     ignoreWhitespace: false,
     ignoreCase: false,
+    ignoreSoftHyphen: false,
   });
 
   const summary = exportComparisonToPdf(

@@ -18,6 +18,7 @@ test('diffService falls back cleanly to main-thread execution when Worker is una
     mode: 'full',
     ignoreWhitespace: false,
     ignoreCase: false,
+    ignoreSoftHyphen: false,
   });
 
   assert.ok(diff.stats.totalChanges > 0);

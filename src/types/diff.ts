@@ -104,6 +104,7 @@ export interface DiffOptions {
   mode: CompareMode;
   ignoreWhitespace: boolean;
   ignoreCase: boolean;
+  ignoreSoftHyphen: boolean;
 }
 
 export interface DiffResult {

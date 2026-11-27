@@ -215,6 +215,17 @@ export const ChangeSidebar: React.FC<ChangeSidebarProps> = ({
             />
             <span>Abaikan huruf besar/kecil</span>
           </label>
+          <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={options.ignoreSoftHyphen}
+              onChange={(e) =>
+                onChangeOptions({ ...options, ignoreSoftHyphen: e.target.checked })
+              }
+              className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+            />
+            <span>Abaikan soft-hyphen</span>
+          </label>
         </div>
       </section>
 

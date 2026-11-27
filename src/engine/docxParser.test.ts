@@ -1,6 +1,11 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { buildDocxBuffer, decodeXmlEntities, parseDocxBuffer } from './docxParser';
+import {
+  buildDocxBuffer,
+  decodeXmlEntities,
+  extractBlocksFromDocumentXml,
+  parseDocxBuffer,
+} from './docxParser';
 
 test('decodeXmlEntities decodes standard and numeric XML entities', () => {
   assert.equal(decodeXmlEntities('PT A &amp; B &lt;2026&gt; &quot;Sah&quot; &#8212; OK'), 'PT A & B <2026> "Sah" — OK');
@@ -112,4 +117,17 @@ test('rejects empty files and legacy .doc (OLE2) binaries with actionable Indone
     () => parseDocxBuffer(ole2Header, 'surat-lama.doc'),
     /\.doc lama/i,
   );
+});
+
+test('preserves OOXML <w:softHyphen/> tags and literal soft hyphens as U+00AD', () => {
+  const xml = `
+    <w:document><w:body>
+      <w:p><w:r><w:t>per</w:t><w:softHyphen/><w:t>janjian</w:t></w:r></w:p>
+      <w:p><w:r><w:t>ke&#xAD;sepakatan</w:t></w:r></w:p>
+    </w:body></w:document>
+  `;
+  const blocks = extractBlocksFromDocumentXml(xml);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].text, 'per\u00ADjanjian');
+  assert.equal(blocks[1].text, 'ke\u00ADsepakatan');
 });

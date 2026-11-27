@@ -35,6 +35,7 @@ export default function App() {
       mode: modeParam === 'full' ? 'full' : 'text',
       ignoreWhitespace: false,
       ignoreCase: false,
+      ignoreSoftHyphen: false,
     };
   });
 

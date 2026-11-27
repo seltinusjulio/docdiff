@@ -21,8 +21,16 @@ export function fnv1aHash(str: string): number {
   return hash >>> 0;
 }
 
-export function normalizeText(text: string, options: Pick<DiffOptions, 'ignoreWhitespace' | 'ignoreCase'>): string {
+const SOFT_HYPHEN_RE = /\u00AD/g;
+
+export function normalizeText(
+  text: string,
+  options: Pick<DiffOptions, 'ignoreWhitespace' | 'ignoreCase' | 'ignoreSoftHyphen'>,
+): string {
   let out = text;
+  if (options.ignoreSoftHyphen) {
+    out = out.replace(SOFT_HYPHEN_RE, '');
+  }
   if (options.ignoreWhitespace) {
     out = out.replace(/\s+/g, ' ').trim();
   } else {
@@ -457,10 +465,12 @@ function smoothWordSpans(spans: WordSpan[]): WordSpan[] {
 export function computeWordDiff(
   oldText: string,
   newText: string,
-  options: Pick<DiffOptions, 'ignoreWhitespace' | 'ignoreCase'>,
+  options: Pick<DiffOptions, 'ignoreWhitespace' | 'ignoreCase' | 'ignoreSoftHyphen'>,
 ): { oldSpans: WordSpan[]; newSpans: WordSpan[]; unifiedSpans: WordSpan[]; similarity: number } {
-  const oldTokens = tokenizeWords(oldText);
-  const newTokens = tokenizeWords(newText);
+  const effectiveOld = options.ignoreSoftHyphen ? oldText.replace(SOFT_HYPHEN_RE, '') : oldText;
+  const effectiveNew = options.ignoreSoftHyphen ? newText.replace(SOFT_HYPHEN_RE, '') : newText;
+  const oldTokens = tokenizeWords(effectiveOld);
+  const newTokens = tokenizeWords(effectiveNew);
 
   const normToken = (tok: string): string => {
     let t = tok;
@@ -518,7 +528,7 @@ export function computeWordDiff(
     }
   }
 
-  const maxLen = Math.max(oldText.length, newText.length, 1);
+  const maxLen = Math.max(effectiveOld.length, effectiveNew.length, 1);
   const similarity = equalChars / maxLen;
 
   return {
@@ -530,8 +540,8 @@ export function computeWordDiff(
 }
 
 function quickWordSimilarity(a: string, b: string): number {
-  const wordsA = a.toLowerCase().split(/\s+/).filter(Boolean);
-  const wordsB = b.toLowerCase().split(/\s+/).filter(Boolean);
+  const wordsA = a.replace(SOFT_HYPHEN_RE, '').toLowerCase().split(/\s+/).filter(Boolean);
+  const wordsB = b.replace(SOFT_HYPHEN_RE, '').toLowerCase().split(/\s+/).filter(Boolean);
   if (wordsA.length === 0 && wordsB.length === 0) return 1;
   if (wordsA.length === 0 || wordsB.length === 0) return 0;
 
@@ -551,7 +561,12 @@ function quickWordSimilarity(a: string, b: string): number {
 export function computeDocumentDiff(
   rawOldBlocks: DocBlock[],
   rawNewBlocks: DocBlock[],
-  options: DiffOptions = { mode: 'text', ignoreWhitespace: false, ignoreCase: false },
+  options: DiffOptions = {
+    mode: 'text',
+    ignoreWhitespace: false,
+    ignoreCase: false,
+    ignoreSoftHyphen: false,
+  },
 ): DiffResult {
   const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const isFullMode = options.mode === 'full';

@@ -102,19 +102,21 @@ function parseRelationships(relsXml: string): Map<string, string> {
 
 /**
  * Extracts text from a single <w:p> XML fragment, respecting <w:t>, <w:tab/>, <w:br/>,
- * and skipping <w:del> (Word tracked deletions).
+ * <w:softHyphen/>, and skipping <w:del> (Word tracked deletions).
  */
 function extractParagraphText(pXml: string): string {
   const cleaned = pXml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
   let out = '';
   const tokenRegex =
-    /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br(?:\s[^>]*)?\/>|<w:cr\s*\/>/g;
+    /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br(?:\s[^>]*)?\/>|<w:cr\s*\/>|<w:softHyphen\s*\/>/g;
   let match: RegExpExecArray | null;
   while ((match = tokenRegex.exec(cleaned)) !== null) {
     if (match[1] !== undefined) {
       out += decodeXmlEntities(match[1]);
     } else if (match[0].startsWith('<w:tab')) {
       out += '\t';
+    } else if (match[0].startsWith('<w:softHyphen')) {
+      out += '\u00AD';
     } else {
       out += '\n';
     }

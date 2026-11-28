@@ -40,7 +40,7 @@ export default function App() {
     };
   });
 
-  const [loadingSide, setLoadingSide] = useState<'A' | 'B' | 'preset' | null>(null);
+  const [loadingState, setLoadingState] = useState({ A: false, B: false, preset: false });
   const [comparing, setComparing] = useState(false);
   const [recalculating, setRecalculating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -81,7 +81,7 @@ export default function App() {
   const handleFileSelected = useCallback(async (side: 'A' | 'B', file: File) => {
     const reqSeq = ++parseSeqRef.current[side];
     setErrorMessage(null);
-    setLoadingSide(side);
+    setLoadingState((prev) => ({ ...prev, [side]: true }));
     try {
       const buffer = await file.arrayBuffer();
       const parsed = await parseDocxAsync(buffer, file.name, file.size);
@@ -97,7 +97,7 @@ export default function App() {
       );
     } finally {
       if (reqSeq === parseSeqRef.current[side]) {
-        setLoadingSide((curr) => (curr === side ? null : curr));
+        setLoadingState((prev) => ({ ...prev, [side]: false }));
       }
     }
   }, []);
@@ -105,6 +105,7 @@ export default function App() {
   const handleClearSide = useCallback((side: 'A' | 'B') => {
     parseSeqRef.current[side]++;
     setErrorMessage(null);
+    setLoadingState((prev) => ({ ...prev, [side]: false }));
     if (side === 'A') setDocA(null);
     else setDocB(null);
   }, []);
@@ -131,7 +132,7 @@ export default function App() {
     async (presetId: SamplePresetMeta['id']) => {
       const reqSeq = ++compareSeqRef.current;
       setErrorMessage(null);
-      setLoadingSide('preset');
+      setLoadingState((prev) => ({ ...prev, preset: true }));
       setComparing(true);
       try {
         const { meta, oldBuffer, newBuffer } = generateSampleDocxPair(presetId);
@@ -152,7 +153,7 @@ export default function App() {
         );
       } finally {
         if (reqSeq === compareSeqRef.current) {
-          setLoadingSide(null);
+          setLoadingState((prev) => ({ ...prev, preset: false }));
           setComparing(false);
         }
       }
@@ -251,7 +252,9 @@ export default function App() {
           docA={docA}
           docB={docB}
           compareMode={options.mode}
-          loadingSide={loadingSide}
+          loadingA={loadingState.A}
+          loadingB={loadingState.B}
+          loadingPreset={loadingState.preset}
           comparing={comparing}
           errorMessage={errorMessage}
           onChangeCompareMode={(mode: CompareMode) =>

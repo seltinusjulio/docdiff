@@ -15,7 +15,9 @@ interface UploadWorkbenchProps {
   docA: ParsedDocument | null;
   docB: ParsedDocument | null;
   compareMode: CompareMode;
-  loadingSide: 'A' | 'B' | 'preset' | null;
+  loadingA: boolean;
+  loadingB: boolean;
+  loadingPreset: boolean;
   comparing: boolean;
   errorMessage: string | null;
   onChangeCompareMode: (mode: CompareMode) => void;
@@ -84,7 +86,7 @@ const DropZoneCard: React.FC<DropZoneCardProps> = ({
       <div>
         <div className="flex items-center justify-between gap-2">
           <span className="font-display text-sm font-semibold text-slate-900">{label}</span>
-          {doc && (
+          {doc && !isLoading && (
             <button
               type="button"
               onClick={onClear}
@@ -190,7 +192,9 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
   docA,
   docB,
   compareMode,
-  loadingSide,
+  loadingA,
+  loadingB,
+  loadingPreset,
   comparing,
   errorMessage,
   onChangeCompareMode,
@@ -201,7 +205,8 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
   onLoadPreset,
   onDownloadSamplePair,
 }) => {
-  const canCompare = Boolean(docA && docB && !loadingSide && !comparing);
+  const isAnyLoading = loadingA || loadingB || loadingPreset;
+  const canCompare = Boolean(docA && docB && !isAnyLoading && !comparing);
 
   return (
     <main className="mx-auto w-full max-w-6xl px-4 py-7 sm:px-6 lg:py-8">
@@ -235,7 +240,7 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
             label="Dokumen Asli (A)"
             helperText="Unggah versi awal atau naskah acuan (.docx)"
             doc={docA}
-            isLoading={loadingSide === 'A'}
+            isLoading={loadingA}
             onSelect={(file) => onFileSelected('A', file)}
             onClear={() => onClearSide('A')}
           />
@@ -244,7 +249,7 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
             <button
               type="button"
               onClick={onSwapDocs}
-              disabled={!docA && !docB}
+              disabled={(!docA && !docB) || isAnyLoading || comparing}
               aria-label="Tukar posisi Dokumen Asli dan Dokumen Revisi"
               title="Tukar Dokumen A dan B"
               className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
@@ -258,7 +263,7 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
             label="Dokumen Revisi (B)"
             helperText="Unggah versi pembaruan atau naskah revisi (.docx)"
             doc={docB}
-            isLoading={loadingSide === 'B'}
+            isLoading={loadingB}
             onSelect={(file) => onFileSelected('B', file)}
             onClear={() => onClearSide('B')}
           />
@@ -355,7 +360,7 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
                 <button
                   type="button"
                   onClick={() => onDownloadSamplePair(preset.id)}
-                  disabled={loadingSide !== null || comparing}
+                  disabled={isAnyLoading || comparing}
                   aria-label={`Unduh contoh berkas DOCX untuk ${preset.title}`}
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
@@ -365,7 +370,7 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
                 <button
                   type="button"
                   onClick={() => onLoadPreset(preset.id)}
-                  disabled={loadingSide !== null || comparing}
+                  disabled={isAnyLoading || comparing}
                   aria-label={`Bandingkan ${preset.title}`}
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-900 bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >

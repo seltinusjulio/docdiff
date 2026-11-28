@@ -7,6 +7,7 @@ import { UploadWorkbench } from './components/UploadWorkbench';
 import { computeDiffAsync, parseDocxAsync } from './engine/diffService';
 import { generateSampleDocxPair, type SamplePresetMeta } from './engine/sampleDocuments';
 import type { CompareMode, DiffOptions, DiffResult, ParsedDocument } from './types/diff';
+import { useEmbeddedDocumentFonts } from './utils/embeddedFontLoader';
 
 function triggerBinaryDownload(buffer: ArrayBuffer, fileName: string) {
   const blob = new Blob([buffer], {
@@ -48,6 +49,8 @@ export default function App() {
 
   const compareSeqRef = useRef(0);
   const parseSeqRef = useRef({ A: 0, B: 0 });
+
+  useEmbeddedDocumentFonts(docA?.embeddedFonts, docB?.embeddedFonts);
 
   const runComparison = useCallback(
     async (left: ParsedDocument, right: ParsedDocument, opts: DiffOptions, isRecalc = false) => {

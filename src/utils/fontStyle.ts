@@ -1,0 +1,90 @@
+import type { CSSProperties } from 'react';
+import type { BlockStyle } from '../types/diff';
+
+const SERIF_HINTS =
+  /\b(serif|times|georgia|cambria|garamond|palatino|book antiqua|bookman|baskerville|didot|bodoni|constantia|century|charter|minion|merriweather|lora|playfair|pt serif|source serif|liberation serif|noto serif)\b/i;
+
+const MONO_HINTS =
+  /\b(mono|courier|consolas|menlo|monaco|lucida console|fira code|jetbrains|source code|inconsolata|roboto mono|ubuntu mono|liberation mono|dejavu sans mono)\b/i;
+
+const EMBEDDED_FONT_PREFIX = '__docdiff_embed_';
+
+/**
+ * Strips unsafe CSS characters from an OOXML font family name.
+ */
+export function sanitizeFontFamilyName(rawFontFamily?: string): string | undefined {
+  if (!rawFontFamily) return undefined;
+  const cleaned = rawFontFamily
+    .replace(/["'\\;{}<>`\r\n\t]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || undefined;
+}
+
+/**
+ * Internal CSS family alias used for @font-face rules extracted from .docx files.
+ * Keeping embedded fonts behind an alias ensures locally installed complete OS fonts
+ * are never shadowed or broken by Word-subsetted .odttf binaries, while still
+ * automatically rendering embedded custom fonts on devices that lack them locally.
+ */
+export function buildEmbeddedFontFamilyAlias(cleanFontFamily: string): string {
+  return `${EMBEDDED_FONT_PREFIX}${cleanFontFamily.toLowerCase()}`;
+}
+
+/**
+ * Sanitizes an OOXML font family name and builds a safe CSS font-family stack:
+ * 1. Exact local font family name (uses full native OS font if installed)
+ * 2. Embedded DOCX font alias (uses extracted .odttf/.ttf if not installed locally)
+ * 3. Matching generic fallback (serif, monospace, or sans-serif)
+ */
+export function buildDocumentFontStack(rawFontFamily?: string): string | undefined {
+  const cleaned = sanitizeFontFamilyName(rawFontFamily);
+  if (!cleaned) return undefined;
+
+  const localQuoted = `"${cleaned}"`;
+  const embeddedQuoted = `"${buildEmbeddedFontFamilyAlias(cleaned)}"`;
+
+  if (MONO_HINTS.test(cleaned)) {
+    return `${localQuoted}, ${embeddedQuoted}, ui-monospace, "Courier New", monospace`;
+  }
+  if (SERIF_HINTS.test(cleaned)) {
+    return `${localQuoted}, ${embeddedQuoted}, Georgia, "Times New Roman", serif`;
+  }
+  return `${localQuoted}, ${embeddedQuoted}, var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+}
+
+/**
+ * Converts Word point sizes (pt) to clamped CSS pixels (11px–26px) so document
+ * hierarchy is visible without distorting virtualized comparison rows.
+ */
+export function computeClampedFontSizePx(fontSizePt?: number): number | undefined {
+  if (fontSizePt === undefined || !Number.isFinite(fontSizePt) || fontSizePt <= 0) {
+    return undefined;
+  }
+  const px = Math.round(fontSizePt * (96 / 72) * 10) / 10;
+  return Math.min(26, Math.max(11, px));
+}
+
+/**
+ * Builds inline CSS properties for rendering document typography in "Gaya & Gambar" mode.
+ */
+export function buildBlockInlineStyle(
+  style: BlockStyle | undefined,
+  enabled: boolean,
+  allowColor = true,
+): CSSProperties | undefined {
+  if (!enabled || !style) return undefined;
+  const css: CSSProperties = {};
+  const fontFamily = buildDocumentFontStack(style.fontFamily);
+  if (fontFamily) {
+    css.fontFamily = fontFamily;
+  }
+  const fontSize = computeClampedFontSizePx(style.fontSizePt);
+  if (fontSize !== undefined) {
+    css.fontSize = `${fontSize}px`;
+  }
+  if (allowColor && style.color) {
+    css.color = style.color;
+  }
+  return Object.keys(css).length > 0 ? css : undefined;
+}

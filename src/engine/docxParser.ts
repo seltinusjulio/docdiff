@@ -5,6 +5,8 @@ import type {
   DocBlock,
   DocImage,
   DocMetadata,
+  DocRun,
+  EmbeddedFont,
   ParsedDocument,
 } from '../types/diff';
 
@@ -79,8 +81,22 @@ function inferImageMime(path: string): string {
   return 'application/octet-stream';
 }
 
+function lookupArchiveEntry(
+  archive: Record<string, Uint8Array> | undefined,
+  archivePath: string,
+): Uint8Array | undefined {
+  if (!archive) return undefined;
+  const direct = archive[archivePath];
+  if (direct) return direct;
+  const lower = archivePath.toLowerCase();
+  for (const key of Object.keys(archive)) {
+    if (key.toLowerCase() === lower) return archive[key];
+  }
+  return undefined;
+}
+
 /**
- * Parses word/_rels/document.xml.rels into a Map of rId -> normalized archive path (e.g. "word/media/image1.png").
+ * Parses word/_rels/*.rels into a Map of rId -> normalized archive path (e.g. "word/media/image1.png").
  */
 function parseRelationships(relsXml: string): Map<string, string> {
   const map = new Map<string, string>();
@@ -88,10 +104,11 @@ function parseRelationships(relsXml: string): Map<string, string> {
   let m: RegExpExecArray | null;
   while ((m = relRegex.exec(relsXml)) !== null) {
     const attrs = m[1];
-    const idMatch = /\bId="([^"]+)"/i.exec(attrs);
-    const targetMatch = /\bTarget="([^"]+)"/i.exec(attrs);
+    const idMatch = /\bId=["']([^"']+)["']/i.exec(attrs);
+    const targetMatch = /\bTarget=["']([^"']+)["']/i.exec(attrs);
     if (idMatch && targetMatch) {
-      let target = targetMatch[1].replace(/^\/+/, '');
+      let target = targetMatch[1].replace(/\\/g, '/').replace(/^\/+/, '');
+      while (target.startsWith('./')) target = target.slice(2);
       if (target.startsWith('../')) target = target.slice(3);
       else if (!target.startsWith('word/')) target = `word/${target}`;
       map.set(idMatch[1], target);
@@ -108,7 +125,7 @@ function extractParagraphText(pXml: string): string {
   const cleaned = pXml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
   let out = '';
   const tokenRegex =
-    /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br(?:\s[^>]*)?\/>|<w:cr\s*\/>|<w:softHyphen\s*\/>/g;
+    /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br(?:\s[^>]*)?\/>|<w:cr\s*\/>|<w:softHyphen(?:\s[^>]*)?(?:\/>|><\/w:softHyphen>)/g;
   let match: RegExpExecArray | null;
   while ((match = tokenRegex.exec(cleaned)) !== null) {
     if (match[1] !== undefined) {
@@ -124,49 +141,334 @@ function extractParagraphText(pXml: string): string {
   return out.trim();
 }
 
-/**
- * Extracts lightweight formatting properties (<w:rPr> & <w:pPr>) from a paragraph fragment.
- */
-function extractParagraphStyle(pXml: string): BlockStyle | undefined {
-  const style: BlockStyle = {};
-  const cleaned = pXml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
+export interface ThemeFonts {
+  major?: string;
+  minor?: string;
+}
 
-  // Bold: <w:b/> or <w:b w:val="1|true"/> (excluding explicit false/0)
-  if (/<w:b(?:\s+w:val="(?:true|1)")?\s*\/>/i.test(cleaned)) {
-    style.bold = true;
+export interface DocFontContext {
+  theme: ThemeFonts;
+  defaultFontFamily?: string;
+  styleFonts: Map<string, string>;
+}
+
+const EMPTY_FONT_CONTEXT: DocFontContext = {
+  theme: {},
+  styleFonts: new Map(),
+};
+
+function parseThemeFonts(themeXml: string): ThemeFonts {
+  const majorBlock = /<a:majorFont\b[^>]*>([\s\S]*?)<\/a:majorFont>/i.exec(themeXml)?.[1] ?? '';
+  const minorBlock = /<a:minorFont\b[^>]*>([\s\S]*?)<\/a:minorFont>/i.exec(themeXml)?.[1] ?? '';
+  const major = /<a:latin\b[^>]*\btypeface="([^"]+)"/i.exec(majorBlock)?.[1];
+  const minor = /<a:latin\b[^>]*\btypeface="([^"]+)"/i.exec(minorBlock)?.[1];
+  return {
+    major: major ? decodeXmlEntities(major).trim() || undefined : undefined,
+    minor: minor ? decodeXmlEntities(minor).trim() || undefined : undefined,
+  };
+}
+
+function extractFontFromRFonts(xmlFragment: string, theme: ThemeFonts): string | undefined {
+  const tagMatch = /<w:rFonts\b([^>]+)\/?>/i.exec(xmlFragment);
+  if (!tagMatch) return undefined;
+  const attrs = tagMatch[1];
+
+  const directMatch =
+    /\bw:ascii=["']([^"']+)["']/i.exec(attrs) ??
+    /\bw:hAnsi=["']([^"']+)["']/i.exec(attrs) ??
+    /\bw:cs=["']([^"']+)["']/i.exec(attrs) ??
+    /\bw:eastAsia=["']([^"']+)["']/i.exec(attrs);
+  if (directMatch) {
+    const val = decodeXmlEntities(directMatch[1]).trim();
+    if (val) return val;
   }
-  if (/<w:i(?:\s+w:val="(?:true|1)")?\s*\/>/i.test(cleaned)) {
-    style.italic = true;
+
+  const themeMatch =
+    /\bw:asciiTheme=["']([^"']+)["']/i.exec(attrs) ??
+    /\bw:hAnsiTheme=["']([^"']+)["']/i.exec(attrs);
+  if (themeMatch) {
+    const themeKey = themeMatch[1].toLowerCase();
+    if (themeKey.startsWith('major')) return theme.major;
+    if (themeKey.startsWith('minor')) return theme.minor;
   }
-  const uMatch = /<w:u\b[^>]*w:val="([^"]+)"/i.exec(cleaned);
-  if (uMatch && uMatch[1].toLowerCase() !== 'none') {
-    style.underline = true;
-  }
-  const colorMatch = /<w:color\b[^>]*w:val="([0-9a-fA-F]{6})"/i.exec(cleaned);
-  if (colorMatch) {
-    style.color = `#${colorMatch[1].toUpperCase()}`;
-  }
-  const szMatch = /<w:sz\b[^>]*w:val="(\d+)"/i.exec(cleaned);
-  if (szMatch) {
-    const halfPts = parseInt(szMatch[1], 10);
-    if (!Number.isNaN(halfPts) && halfPts > 0) {
-      style.fontSizePt = halfPts / 2;
+  return undefined;
+}
+
+export function parseStylesFontContext(stylesXml: string, themeXml?: string): DocFontContext {
+  const theme = themeXml ? parseThemeFonts(themeXml) : {};
+  const directStyleFonts = new Map<string, string>();
+  const basedOnMap = new Map<string, string>();
+  let defaultParagraphStyleId: string | undefined;
+
+  const docDefaultsBlock =
+    /<w:docDefaults(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:docDefaults>/i.exec(stylesXml)?.[1] ?? '';
+  const docDefaultsFont = extractFontFromRFonts(docDefaultsBlock, theme);
+
+  const styleRegex = /<w:style(?:\s([^>]*?[^/]))?>([\s\S]*?)<\/w:style>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = styleRegex.exec(stylesXml)) !== null) {
+    const attrs = m[1] ?? '';
+    const body = m[2];
+    const idMatch = /\bw:styleId=["']([^"']+)["']/i.exec(attrs);
+    if (!idMatch) continue;
+    const styleId = idMatch[1].toLowerCase();
+
+    if (/\bw:type=["']paragraph["']/i.test(attrs) && /\bw:default=["'](?:1|true)["']/i.test(attrs)) {
+      defaultParagraphStyleId = styleId;
+    }
+
+    const basedOnMatch = /<w:basedOn\b[^>]*\bw:val=["']([^"']+)["']/i.exec(body);
+    if (basedOnMatch) {
+      basedOnMap.set(styleId, basedOnMatch[1].toLowerCase());
+    }
+
+    const font = extractFontFromRFonts(body, theme);
+    if (font) {
+      directStyleFonts.set(styleId, font);
     }
   }
-  const jcMatch = /<w:jc\b[^>]*w:val="([^"]+)"/i.exec(cleaned);
-  if (jcMatch) {
-    const val = jcMatch[1].toLowerCase();
-    if (val === 'center') style.align = 'center';
-    else if (val === 'right' || val === 'end') style.align = 'right';
-    else if (val === 'both' || val === 'distribute') style.align = 'justify';
-    else if (val === 'left' || val === 'start') style.align = 'left';
+
+  // Resolve <w:basedOn> inheritance chains with cycle protection
+  const styleFonts = new Map<string, string>();
+  const allStyleIds = new Set([...directStyleFonts.keys(), ...basedOnMap.keys()]);
+  for (const id of allStyleIds) {
+    let curr: string | undefined = id;
+    const visited = new Set<string>();
+    while (curr && !visited.has(curr)) {
+      visited.add(curr);
+      const found = directStyleFonts.get(curr);
+      if (found) {
+        styleFonts.set(id, found);
+        break;
+      }
+      curr = basedOnMap.get(curr);
+    }
   }
-  const fontMatch = /<w:rFonts\b[^>]*w:ascii="([^"]+)"/i.exec(cleaned);
-  if (fontMatch) {
-    style.fontFamily = decodeXmlEntities(fontMatch[1]);
+
+  // Per ECMA-376 §17.7.2, paragraphs without explicit <w:pStyle> inherit from the default
+  // paragraph style (usually Normal) before falling back to <w:docDefaults> and theme minor.
+  const defaultStyleFont =
+    (defaultParagraphStyleId ? styleFonts.get(defaultParagraphStyleId) : undefined) ??
+    styleFonts.get('normal');
+  const defaultFontFamily = defaultStyleFont ?? docDefaultsFont ?? theme.minor;
+
+  return { theme, defaultFontFamily, styleFonts };
+}
+
+function extractRunText(rXml: string): string {
+  let out = '';
+  const tokenRegex =
+    /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br(?:\s[^>]*)?\/>|<w:cr\s*\/>|<w:softHyphen(?:\s[^>]*)?(?:\/>|><\/w:softHyphen>)/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(rXml)) !== null) {
+    if (match[1] !== undefined) {
+      out += decodeXmlEntities(match[1]);
+    } else if (match[0].startsWith('<w:tab')) {
+      out += '\t';
+    } else if (match[0].startsWith('<w:softHyphen')) {
+      out += '\u00AD';
+    } else {
+      out += '\n';
+    }
+  }
+  return out;
+}
+
+function extractRunStyleFromRPr(
+  rPrXml: string,
+  inheritedFont: string | undefined,
+  fontContext: DocFontContext,
+  align: BlockStyle['align'],
+): BlockStyle | undefined {
+  const style: BlockStyle = {};
+  if (align) style.align = align;
+
+  if (rPrXml) {
+    if (/<w:b(?:\s+w:val="(?:true|1)")?\s*\/>/i.test(rPrXml)) {
+      style.bold = true;
+    }
+    if (/<w:i(?:\s+w:val="(?:true|1)")?\s*\/>/i.test(rPrXml)) {
+      style.italic = true;
+    }
+    const uMatch = /<w:u\b[^>]*w:val="([^"]+)"/i.exec(rPrXml);
+    if (uMatch && uMatch[1].toLowerCase() !== 'none') {
+      style.underline = true;
+    }
+    const colorMatch = /<w:color\b[^>]*w:val="([0-9a-fA-F]{6})"/i.exec(rPrXml);
+    if (colorMatch) {
+      style.color = `#${colorMatch[1].toUpperCase()}`;
+    }
+    const szMatch = /<w:sz\b[^>]*w:val="(\d+)"/i.exec(rPrXml);
+    if (szMatch) {
+      const halfPts = parseInt(szMatch[1], 10);
+      if (!Number.isNaN(halfPts) && halfPts > 0) {
+        style.fontSizePt = halfPts / 2;
+      }
+    }
+  }
+
+  let fontFamily = rPrXml ? extractFontFromRFonts(rPrXml, fontContext.theme) : undefined;
+  if (!fontFamily && rPrXml) {
+    const rStyleMatch = /<w:rStyle\b[^>]*w:val="([^"]+)"/i.exec(rPrXml);
+    if (rStyleMatch) {
+      fontFamily = fontContext.styleFonts.get(rStyleMatch[1].toLowerCase());
+    }
+  }
+  if (!fontFamily) {
+    fontFamily = inheritedFont;
+  }
+  if (fontFamily) {
+    style.fontFamily = fontFamily;
   }
 
   return Object.keys(style).length > 0 ? style : undefined;
+}
+
+function runStyleSignature(style?: BlockStyle): string {
+  if (!style) return '';
+  return `${style.fontFamily ?? ''}|${style.fontSizePt ?? ''}|${style.bold ? 1 : 0}|${style.italic ? 1 : 0}|${style.underline ? 1 : 0}|${style.color ?? ''}`;
+}
+
+function pickTopWeighted<T>(map: Map<T, number>): T | undefined {
+  let bestKey: T | undefined;
+  let bestVal = -1;
+  for (const [k, v] of map) {
+    if (v > bestVal) {
+      bestKey = k;
+      bestVal = v;
+    }
+  }
+  return bestKey;
+}
+
+/**
+ * Extracts formatting summary and optional mixed-font runs from a <w:p> fragment.
+ * Follows ECMA-376 §17.7.2 precedence: run <w:rPr> -> <w:rStyle> -> <w:pStyle> -> docDefaults,
+ * ensuring paragraph-mark <w:pPr><w:rPr> never shadows actual text run fonts (e.g. Parnumation).
+ */
+function extractParagraphStyleAndRuns(
+  pXml: string,
+  fontContext: DocFontContext = EMPTY_FONT_CONTEXT,
+): { style?: BlockStyle; runs?: DocRun[] } {
+  const cleaned = pXml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
+  const pPrXml = /<w:pPr(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:pPr>/i.exec(cleaned)?.[1] ?? '';
+
+  let align: BlockStyle['align'];
+  const jcMatch = /<w:jc\b[^>]*w:val=["']([^"']+)["']/i.exec(pPrXml);
+  if (jcMatch) {
+    const val = jcMatch[1].toLowerCase();
+    if (val === 'center') align = 'center';
+    else if (val === 'right' || val === 'end') align = 'right';
+    else if (val === 'both' || val === 'distribute') align = 'justify';
+    else if (val === 'left' || val === 'start') align = 'left';
+  }
+
+  let inheritedFont: string | undefined;
+  const pStyleMatch = /<w:pStyle\b[^>]*w:val=["']([^"']+)["']/i.exec(pPrXml);
+  if (pStyleMatch) {
+    inheritedFont = fontContext.styleFonts.get(pStyleMatch[1].toLowerCase());
+  }
+  if (!inheritedFont) {
+    inheritedFont = fontContext.defaultFontFamily;
+  }
+
+  // Strip <w:pPr> before scanning <w:r> so paragraph-mark formatting never overrides run formatting
+  const withoutPPr = cleaned.replace(/<w:pPr(?:\s[^>]*?[^/])?>[\s\S]*?<\/w:pPr>/gi, '');
+  const runRegex = /<w:r(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:r>/g;
+
+  const rawRuns: DocRun[] = [];
+  const fontWeights = new Map<string, number>();
+  const sizeWeights = new Map<number, number>();
+  const colorWeights = new Map<string, number>();
+  let boldChars = 0;
+  let italicChars = 0;
+  let underlineChars = 0;
+  let totalVisibleChars = 0;
+
+  let runMatch: RegExpExecArray | null;
+  while ((runMatch = runRegex.exec(withoutPPr)) !== null) {
+    const rBody = runMatch[1];
+    const runText = extractRunText(rBody);
+    if (!runText) continue;
+
+    const rPrXml = /<w:rPr(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:rPr>/i.exec(rBody)?.[1] ?? '';
+    const runStyle = extractRunStyleFromRPr(rPrXml, inheritedFont, fontContext, undefined);
+    rawRuns.push({ text: runText, style: runStyle });
+
+    const weight = runText.replace(/\s+/g, '').length;
+    if (weight > 0) {
+      totalVisibleChars += weight;
+      if (runStyle?.fontFamily) {
+        fontWeights.set(runStyle.fontFamily, (fontWeights.get(runStyle.fontFamily) ?? 0) + weight);
+      }
+      if (runStyle?.fontSizePt !== undefined) {
+        sizeWeights.set(runStyle.fontSizePt, (sizeWeights.get(runStyle.fontSizePt) ?? 0) + weight);
+      }
+      if (runStyle?.color) {
+        colorWeights.set(runStyle.color, (colorWeights.get(runStyle.color) ?? 0) + weight);
+      }
+      if (runStyle?.bold) boldChars += weight;
+      if (runStyle?.italic) italicChars += weight;
+      if (runStyle?.underline) underlineChars += weight;
+    }
+  }
+
+  const summary: BlockStyle = {};
+  if (align) summary.align = align;
+  if (boldChars > 0 && boldChars * 2 >= totalVisibleChars) summary.bold = true;
+  if (italicChars > 0 && italicChars * 2 >= totalVisibleChars) summary.italic = true;
+  if (underlineChars > 0 && underlineChars * 2 >= totalVisibleChars) summary.underline = true;
+
+  const dominantColor = pickTopWeighted(colorWeights);
+  if (dominantColor) summary.color = dominantColor;
+
+  const dominantSize = pickTopWeighted(sizeWeights);
+  if (dominantSize !== undefined) summary.fontSizePt = dominantSize;
+
+  let dominantFont = pickTopWeighted(fontWeights);
+  if (!dominantFont) {
+    // Fallback to <w:pPr><w:rPr> only if no text run yielded a font
+    dominantFont = extractFontFromRFonts(pPrXml, fontContext.theme) ?? inheritedFont;
+  }
+  if (dominantFont) summary.fontFamily = dominantFont;
+
+  // Coalesce adjacent runs with identical style; only attach `runs` when a paragraph mixes styles
+  let runs: DocRun[] | undefined;
+  if (rawRuns.length > 1) {
+    const merged: DocRun[] = [];
+    for (const r of rawRuns) {
+      const prev = merged[merged.length - 1];
+      if (prev && runStyleSignature(prev.style) === runStyleSignature(r.style)) {
+        prev.text += r.text;
+      } else {
+        merged.push({ ...r });
+      }
+    }
+    // Trim leading/trailing whitespace on outer runs to match extractParagraphText().trim()
+    while (merged.length > 0 && merged[0].text.trim() === '') {
+      merged.shift();
+    }
+    while (merged.length > 0 && merged[merged.length - 1].text.trim() === '') {
+      merged.pop();
+    }
+    if (merged.length > 0) {
+      merged[0] = { ...merged[0], text: merged[0].text.trimStart() };
+      merged[merged.length - 1] = {
+        ...merged[merged.length - 1],
+        text: merged[merged.length - 1].text.trimEnd(),
+      };
+    }
+    const distinctFonts = new Set(merged.map((r) => r.style?.fontFamily ?? ''));
+    const distinctSigs = new Set(merged.map((r) => runStyleSignature(r.style)));
+    if (merged.length > 1 && (distinctFonts.size > 1 || distinctSigs.size > 1)) {
+      runs = merged;
+    }
+  }
+
+  return {
+    style: Object.keys(summary).length > 0 ? summary : undefined,
+    runs,
+  };
 }
 
 /**
@@ -197,7 +499,7 @@ function extractParagraphImage(
 
   const fileName = archivePath.split('/').pop() ?? archivePath;
   const mimeType = inferImageMime(fileName);
-  const bytes = archive?.[archivePath];
+  const bytes = lookupArchiveEntry(archive, archivePath);
 
   if (!bytes) {
     return {
@@ -252,29 +554,54 @@ function detectParagraphKind(pXml: string): BlockKind {
   return 'paragraph';
 }
 
-function parseTableXml(tblXml: string): string[][] {
+function parseTableXml(
+  tblXml: string,
+  fontContext: DocFontContext = EMPTY_FONT_CONTEXT,
+): { rows: string[][]; cellStyles: Array<Array<BlockStyle | undefined>> } {
   const rows: string[][] = [];
+  const cellStyles: Array<Array<BlockStyle | undefined>> = [];
   const trRegex = /<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/g;
   let trMatch: RegExpExecArray | null;
   while ((trMatch = trRegex.exec(tblXml)) !== null) {
     const cells: string[] = [];
+    const rowCellStyles: Array<BlockStyle | undefined> = [];
     const tcRegex = /<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/g;
     let tcMatch: RegExpExecArray | null;
     while ((tcMatch = tcRegex.exec(trMatch[1])) !== null) {
       const pTexts: string[] = [];
+      let dominantCellStyle: BlockStyle | undefined;
+      let dominantCellWeight = -1;
       const pRegex = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g;
       let pMatch: RegExpExecArray | null;
       while ((pMatch = pRegex.exec(tcMatch[1])) !== null) {
         const t = extractParagraphText(pMatch[1]);
-        if (t) pTexts.push(t);
+        if (t) {
+          pTexts.push(t);
+          const weight = t.replace(/\s+/g, '').length;
+          if (weight > dominantCellWeight) {
+            const { style } = extractParagraphStyleAndRuns(pMatch[1], fontContext);
+            if (style) {
+              dominantCellStyle = style;
+              dominantCellWeight = weight;
+            }
+          }
+        }
       }
-      cells.push(pTexts.join(' '));
+      let cellText = '';
+      for (const t of pTexts) {
+        if (!cellText) cellText = t;
+        else if (cellText.endsWith('\u00AD')) cellText += t;
+        else cellText += ` ${t}`;
+      }
+      cells.push(cellText);
+      rowCellStyles.push(dominantCellStyle);
     }
     if (cells.length > 0) {
       rows.push(cells);
+      cellStyles.push(rowCellStyles);
     }
   }
-  return rows;
+  return { rows, cellStyles };
 }
 
 /**
@@ -285,6 +612,7 @@ export function extractBlocksFromDocumentXml(
   xml: string,
   rels: Map<string, string> = new Map(),
   archive?: Record<string, Uint8Array>,
+  fontContext: DocFontContext = EMPTY_FONT_CONTEXT,
 ): DocBlock[] {
   const bodyMatch = /<w:body\b[^>]*>([\s\S]*)<\/w:body>/.exec(xml);
   const body = bodyMatch ? bodyMatch[1] : xml;
@@ -337,15 +665,17 @@ export function extractBlocksFromDocumentXml(
       if (endPos === -1) break;
 
       const tblXml = body.slice(tblPos, endPos);
-      const tableRows = parseTableXml(tblXml);
+      const { rows: tableRows, cellStyles: tableCellStyles } = parseTableXml(tblXml, fontContext);
       if (tableRows.length > 0) {
         const flatText = tableRows.map((r) => r.join(' | ')).join('\n');
         if (flatText.trim().length > 0) {
+          const hasAnyCellStyle = tableCellStyles.some((row) => row.some(Boolean));
           blocks.push({
             id: blockId++,
             kind: 'table',
             text: flatText,
             tableRows,
+            ...(hasAnyCellStyle ? { tableCellStyles } : {}),
           });
         }
       }
@@ -362,7 +692,7 @@ export function extractBlocksFromDocumentXml(
       const pXml = body.slice(pPos, closeP + 6);
       const text = extractParagraphText(pXml);
       const image = extractParagraphImage(pXml, rels, archive);
-      const style = extractParagraphStyle(pXml);
+      const { style, runs } = extractParagraphStyleAndRuns(pXml, fontContext);
 
       if (image && !text) {
         blocks.push({
@@ -378,6 +708,7 @@ export function extractBlocksFromDocumentXml(
           kind: detectParagraphKind(pXml),
           text,
           style,
+          ...(runs ? { runs } : {}),
           image,
         });
       }
@@ -404,6 +735,139 @@ function extractCoreMetadata(coreXml: string): DocMetadata {
 const MAX_DOCX_COMPRESSED_BYTES = 100 * 1024 * 1024; // 100 MB archive guard
 const MAX_XML_ENTRY_BYTES = 50 * 1024 * 1024; // 50 MB uncompressed XML guard
 const MAX_MEDIA_ENTRY_BYTES = 15 * 1024 * 1024; // 15 MB per embedded media file
+const MAX_FONT_ENTRY_BYTES = 12 * 1024 * 1024; // 12 MB per embedded font file
+const MAX_EMBEDDED_FONTS = 64;
+
+function isValidFontHeader(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 12) return false;
+  const b0 = bytes[0];
+  const b1 = bytes[1];
+  const b2 = bytes[2];
+  const b3 = bytes[3];
+  // TrueType (00 01 00 00)
+  if (b0 === 0x00 && b1 === 0x01 && b2 === 0x00 && b3 === 0x00) return true;
+  // OpenType CFF ("OTTO")
+  if (b0 === 0x4f && b1 === 0x54 && b2 === 0x54 && b3 === 0x4f) return true;
+  // Apple TrueType ("true")
+  if (b0 === 0x74 && b1 === 0x72 && b2 === 0x75 && b3 === 0x65) return true;
+  // TrueType Collection ("ttcf")
+  if (b0 === 0x74 && b1 === 0x74 && b2 === 0x63 && b3 === 0x66) return true;
+  // WOFF ("wOFF") / WOFF2 ("wOF2")
+  if (b0 === 0x77 && b1 === 0x4f && b2 === 0x46 && (b3 === 0x46 || b3 === 0x32)) return true;
+  return false;
+}
+
+function parseGuidKeyBytes(fontKey: string): Uint8Array | null {
+  const hex = fontKey.replace(/[^0-9a-fA-F]/g, '');
+  if (hex.length !== 32) return null;
+  const keyBytes = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    keyBytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return keyBytes;
+}
+
+const WINDOWS_GUID_MIXED_ORDER = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+
+function xorOdttfWithOrder(bytes: Uint8Array, keyBytes: Uint8Array, order: number[]): Uint8Array {
+  const out = new Uint8Array(bytes);
+  const limit = Math.min(32, out.byteLength);
+  for (let i = 0; i < limit; i++) {
+    out[i] ^= keyBytes[order[i % 16]];
+  }
+  return out;
+}
+
+const REVERSE_ORDER = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+const FORWARD_ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/**
+ * De-obfuscates an OOXML embedded font (.odttf) using ECMA-376 reverse-GUID XOR
+ * over the first 32 bytes (with mixed-endian and forward GUID fallbacks),
+ * or returns unobfuscated TTF/OTF bytes directly.
+ * Returns null if the resulting bytes do not carry a valid SFNT/WOFF header.
+ */
+export function deobfuscateOdttf(bytes: Uint8Array, fontKey?: string): Uint8Array | null {
+  if (bytes.byteLength < 12) return null;
+  if (isValidFontHeader(bytes)) return bytes;
+  if (!fontKey) return null;
+
+  const keyBytes = parseGuidKeyBytes(fontKey);
+  if (!keyBytes) return null;
+
+  for (const order of [REVERSE_ORDER, WINDOWS_GUID_MIXED_ORDER, FORWARD_ORDER]) {
+    const candidate = xorOdttfWithOrder(bytes, keyBytes, order);
+    if (isValidFontHeader(candidate)) return candidate;
+  }
+
+  return null;
+}
+
+const FONT_EMBED_VARIANTS: ReadonlyArray<{
+  tag: string;
+  weight: 'normal' | 'bold';
+  style: 'normal' | 'italic';
+}> = [
+  { tag: 'embedRegular', weight: 'normal', style: 'normal' },
+  { tag: 'embedBold', weight: 'bold', style: 'normal' },
+  { tag: 'embedItalic', weight: 'normal', style: 'italic' },
+  { tag: 'embedBoldItalic', weight: 'bold', style: 'italic' },
+];
+
+/**
+ * Extracts embedded custom fonts from word/fontTable.xml + word/_rels/fontTable.xml.rels + word/fonts/*.
+ */
+export function extractEmbeddedFonts(
+  fontTableXml: string,
+  fontRels: Map<string, string>,
+  archive: Record<string, Uint8Array>,
+): EmbeddedFont[] {
+  const fonts: EmbeddedFont[] = [];
+  const fontBlockRegex = /<w:font(?:\s([^>]*?[^/]))?>([\s\S]*?)<\/w:font>/gi;
+  let fontMatch: RegExpExecArray | null;
+
+  while ((fontMatch = fontBlockRegex.exec(fontTableXml)) !== null) {
+    if (fonts.length >= MAX_EMBEDDED_FONTS) break;
+    const fontAttrs = fontMatch[1] ?? '';
+    const nameMatch = /\bw:name=["']([^"']+)["']/i.exec(fontAttrs);
+    if (!nameMatch) continue;
+    const family = decodeXmlEntities(nameMatch[1]).trim();
+    if (!family) continue;
+
+    const body = fontMatch[2];
+    for (const variant of FONT_EMBED_VARIANTS) {
+      if (fonts.length >= MAX_EMBEDDED_FONTS) break;
+      const embedMatch = new RegExp(`<w:${variant.tag}\\b([^>]+)\\/?>`, 'i').exec(body);
+      if (!embedMatch) continue;
+
+      const attrs = embedMatch[1];
+      const rIdMatch = /\br:id=["']([^"']+)["']/i.exec(attrs);
+      if (!rIdMatch) continue;
+      const archivePath = fontRels.get(rIdMatch[1]);
+      if (!archivePath) continue;
+
+      const rawBytes = lookupArchiveEntry(archive, archivePath);
+      if (!rawBytes || rawBytes.byteLength === 0) continue;
+
+      const keyMatch = /\bw:fontKey=["']([^"']+)["']/i.exec(attrs);
+      const data = deobfuscateOdttf(rawBytes, keyMatch?.[1]);
+      if (!data) continue;
+
+      const fileName = archivePath.split('/').pop() ?? archivePath;
+      const hash = hashBytesFnv1a(data);
+      fonts.push({
+        family,
+        weight: variant.weight,
+        style: variant.style,
+        fileName,
+        hash,
+        data,
+      });
+    }
+  }
+
+  return fonts;
+}
 
 /**
  * Parses a binary .docx file (Uint8Array) completely offline using fflate.
@@ -449,16 +913,23 @@ export function parseDocxBuffer(
   try {
     archive = unzipSync(buffer, {
       filter(file) {
-        const name = file.name;
+        const lower = file.name.toLowerCase();
         if (
-          name === 'word/document.xml' ||
-          name === 'word/_rels/document.xml.rels' ||
-          name === 'docProps/core.xml'
+          lower === 'word/document.xml' ||
+          lower === 'word/_rels/document.xml.rels' ||
+          lower === 'word/styles.xml' ||
+          lower === 'word/fonttable.xml' ||
+          lower === 'word/_rels/fonttable.xml.rels' ||
+          lower === 'docprops/core.xml' ||
+          (lower.startsWith('word/theme/') && lower.endsWith('.xml'))
         ) {
           return file.originalSize <= MAX_XML_ENTRY_BYTES;
         }
-        if (name.startsWith('word/media/')) {
+        if (lower.startsWith('word/media/')) {
           return file.originalSize <= MAX_MEDIA_ENTRY_BYTES;
+        }
+        if (lower.startsWith('word/fonts/')) {
+          return file.originalSize <= MAX_FONT_ENTRY_BYTES;
         }
         return false;
       },
@@ -469,23 +940,43 @@ export function parseDocxBuffer(
     );
   }
 
-  const docXmlBytes = archive['word/document.xml'];
+  const docXmlBytes = lookupArchiveEntry(archive, 'word/document.xml');
   if (!docXmlBytes) {
     throw new Error(
       `Struktur "word/document.xml" tidak ditemukan di dalam "${fileName}". Pastikan berkas merupakan dokumen .docx standar.`,
     );
   }
 
-  const rels = archive['word/_rels/document.xml.rels']
-    ? parseRelationships(strFromU8(archive['word/_rels/document.xml.rels']))
+  const docRelsBytes = lookupArchiveEntry(archive, 'word/_rels/document.xml.rels');
+  const rels = docRelsBytes ? parseRelationships(strFromU8(docRelsBytes)) : new Map<string, string>();
+
+  const stylesBytes = lookupArchiveEntry(archive, 'word/styles.xml');
+  const stylesXml = stylesBytes ? strFromU8(stylesBytes) : '';
+  const themeBytes =
+    lookupArchiveEntry(archive, 'word/theme/theme1.xml') ??
+    Object.entries(archive).find(([k]) => /^word\/theme\/.*\.xml$/i.test(k))?.[1];
+  const themeXml = themeBytes ? strFromU8(themeBytes) : undefined;
+  const fontContext =
+    stylesXml || themeXml ? parseStylesFontContext(stylesXml, themeXml) : EMPTY_FONT_CONTEXT;
+
+  const fontTableBytes = lookupArchiveEntry(archive, 'word/fontTable.xml');
+  const fontTableXml = fontTableBytes ? strFromU8(fontTableBytes) : '';
+  const fontRelsBytes = lookupArchiveEntry(archive, 'word/_rels/fontTable.xml.rels');
+  const fontRels = fontRelsBytes
+    ? parseRelationships(strFromU8(fontRelsBytes))
     : new Map<string, string>();
+  const embeddedFonts =
+    fontTableXml && fontRels.size > 0
+      ? extractEmbeddedFonts(fontTableXml, fontRels, archive)
+      : [];
 
   const docXml = strFromU8(docXmlBytes);
-  const blocks = extractBlocksFromDocumentXml(docXml, rels, archive);
+  const blocks = extractBlocksFromDocumentXml(docXml, rels, archive, fontContext);
 
   let metadata: DocMetadata = {};
-  if (archive['docProps/core.xml']) {
-    metadata = extractCoreMetadata(strFromU8(archive['docProps/core.xml']));
+  const coreXmlBytes = lookupArchiveEntry(archive, 'docProps/core.xml');
+  if (coreXmlBytes) {
+    metadata = extractCoreMetadata(strFromU8(coreXmlBytes));
   }
 
   let wordCount = 0;
@@ -511,6 +1002,7 @@ export function parseDocxBuffer(
     imageCount,
     parseTimeMs: Math.max(1, Math.round((endTime - startTime) * 10) / 10),
     metadata,
+    ...(embeddedFonts.length > 0 ? { embeddedFonts } : {}),
   };
 }
 

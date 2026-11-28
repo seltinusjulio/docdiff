@@ -28,14 +28,23 @@ export interface DocImage {
   dataUrl?: string;
 }
 
+export interface DocRun {
+  text: string;
+  style?: BlockStyle;
+}
+
 export interface DocBlock {
   id: number;
   kind: BlockKind;
   text: string;
   /** Structured table cells when kind === 'table' */
   tableRows?: string[][];
+  /** Per-cell formatting summary when kind === 'table' */
+  tableCellStyles?: Array<Array<BlockStyle | undefined>>;
   /** Extracted OOXML paragraph/run formatting summary */
   style?: BlockStyle;
+  /** Per-run segments preserved when a paragraph mixes distinct fonts or styles */
+  runs?: DocRun[];
   /** Extracted embedded image metadata and optional inline preview */
   image?: DocImage;
 }
@@ -47,6 +56,16 @@ export interface DocMetadata {
   modified?: string;
 }
 
+export interface EmbeddedFont {
+  family: string;
+  weight: 'normal' | 'bold';
+  style: 'normal' | 'italic';
+  fileName: string;
+  hash: string;
+  /** De-obfuscated TrueType/OpenType bytes ready for browser FontFace API */
+  data: Uint8Array;
+}
+
 export interface ParsedDocument {
   fileName: string;
   fileSize: number;
@@ -56,6 +75,7 @@ export interface ParsedDocument {
   imageCount: number;
   parseTimeMs: number;
   metadata: DocMetadata;
+  embeddedFonts?: EmbeddedFont[];
 }
 
 export type WordSpanType = 'equal' | 'insert' | 'delete';

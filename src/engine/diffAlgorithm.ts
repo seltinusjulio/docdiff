@@ -21,7 +21,12 @@ export function fnv1aHash(str: string): number {
   return hash >>> 0;
 }
 
+const SOFT_HYPHEN_BREAK_RE = /\u00AD[ \t]*\r?\n[ \t]*/g;
 const SOFT_HYPHEN_RE = /\u00AD/g;
+
+export function stripSoftHyphens(text: string): string {
+  return text.replace(SOFT_HYPHEN_BREAK_RE, '').replace(SOFT_HYPHEN_RE, '');
+}
 
 export function normalizeText(
   text: string,
@@ -29,7 +34,7 @@ export function normalizeText(
 ): string {
   let out = text;
   if (options.ignoreSoftHyphen) {
-    out = out.replace(SOFT_HYPHEN_RE, '');
+    out = stripSoftHyphens(out);
   }
   if (options.ignoreWhitespace) {
     out = out.replace(/\s+/g, ' ').trim();
@@ -421,7 +426,7 @@ function patienceDiffRecursive(
 }
 
 function tokenizeWords(text: string): string[] {
-  return text.match(/(\s+|[^\s\w]+|\w+)/g) ?? [];
+  return text.match(/(\s+|[^\s\w\u00AD]+|[\w\u00AD]+)/g) ?? [];
 }
 
 function pushWordSpan(arr: WordSpan[], type: WordSpan['type'], text: string): void {
@@ -467,8 +472,8 @@ export function computeWordDiff(
   newText: string,
   options: Pick<DiffOptions, 'ignoreWhitespace' | 'ignoreCase' | 'ignoreSoftHyphen'>,
 ): { oldSpans: WordSpan[]; newSpans: WordSpan[]; unifiedSpans: WordSpan[]; similarity: number } {
-  const effectiveOld = options.ignoreSoftHyphen ? oldText.replace(SOFT_HYPHEN_RE, '') : oldText;
-  const effectiveNew = options.ignoreSoftHyphen ? newText.replace(SOFT_HYPHEN_RE, '') : newText;
+  const effectiveOld = options.ignoreSoftHyphen ? stripSoftHyphens(oldText) : oldText;
+  const effectiveNew = options.ignoreSoftHyphen ? stripSoftHyphens(newText) : newText;
   const oldTokens = tokenizeWords(effectiveOld);
   const newTokens = tokenizeWords(effectiveNew);
 
@@ -540,8 +545,8 @@ export function computeWordDiff(
 }
 
 function quickWordSimilarity(a: string, b: string): number {
-  const wordsA = a.replace(SOFT_HYPHEN_RE, '').toLowerCase().split(/\s+/).filter(Boolean);
-  const wordsB = b.replace(SOFT_HYPHEN_RE, '').toLowerCase().split(/\s+/).filter(Boolean);
+  const wordsA = stripSoftHyphens(a).toLowerCase().split(/\s+/).filter(Boolean);
+  const wordsB = stripSoftHyphens(b).toLowerCase().split(/\s+/).filter(Boolean);
   if (wordsA.length === 0 && wordsB.length === 0) return 1;
   if (wordsA.length === 0 || wordsB.length === 0) return 0;
 
@@ -551,6 +556,24 @@ function quickWordSimilarity(a: string, b: string): number {
     if (setA.has(w)) overlap++;
   }
   return (2 * overlap) / (wordsA.length + wordsB.length);
+}
+
+function sanitizeBlockForOptions(block: DocBlock, options: DiffOptions): DocBlock {
+  if (!options.ignoreSoftHyphen) return block;
+  const nextText = stripSoftHyphens(block.text);
+  const nextTableRows = block.tableRows
+    ? block.tableRows.map((row) => row.map((cell) => stripSoftHyphens(cell)))
+    : undefined;
+  const nextRuns = block.runs
+    ? block.runs.map((run) => ({ ...run, text: stripSoftHyphens(run.text) }))
+    : undefined;
+  if (nextText === block.text && !nextTableRows && !nextRuns) return block;
+  return {
+    ...block,
+    text: nextText,
+    ...(nextTableRows ? { tableRows: nextTableRows } : {}),
+    ...(nextRuns ? { runs: nextRuns } : {}),
+  };
 }
 
 /**
@@ -571,13 +594,15 @@ export function computeDocumentDiff(
   const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const isFullMode = options.mode === 'full';
 
-  // In fast text-only mode, exclude standalone image blocks
-  const oldBlocks = isFullMode
-    ? rawOldBlocks
-    : rawOldBlocks.filter((b) => b.kind !== 'image');
-  const newBlocks = isFullMode
-    ? rawNewBlocks
-    : rawNewBlocks.filter((b) => b.kind !== 'image');
+  // In fast text-only mode, exclude standalone image blocks.
+  // When ignoreSoftHyphen is enabled, strip soft hyphens on cloned blocks so equal/insert/delete/table
+  // rows, sidebar previews, search, and PDF export never render stray U+00AD glyphs or gaps.
+  const oldBlocks = (isFullMode ? rawOldBlocks : rawOldBlocks.filter((b) => b.kind !== 'image')).map(
+    (b) => sanitizeBlockForOptions(b, options),
+  );
+  const newBlocks = (isFullMode ? rawNewBlocks : rawNewBlocks.filter((b) => b.kind !== 'image')).map(
+    (b) => sanitizeBlockForOptions(b, options),
+  );
 
   const buildKey = (b: DocBlock): string => {
     if (b.kind === 'image' && b.image) {

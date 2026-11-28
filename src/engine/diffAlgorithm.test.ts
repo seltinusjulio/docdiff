@@ -71,15 +71,27 @@ test('respects ignoreWhitespace and ignoreCase diff options', () => {
   assert.equal(relaxed.stats.similarityPercent, 100);
 });
 
-test('respects ignoreSoftHyphen at paragraph and word-diff levels', () => {
-  const oldDocs = makeBlocks([
-    'Ketentuan per\u00ADjanjian ini berlaku penuh.',
-    'Dokumen ke\u00ADsepakatan versi lama.',
-  ]);
-  const newDocs = makeBlocks([
-    'Ketentuan perjanjian ini berlaku penuh.',
-    'Dokumen kesepakatan versi baru.',
-  ]);
+test('respects ignoreSoftHyphen at paragraph, table, and word-diff levels without inserting spaces', () => {
+  const oldDocs: DocBlock[] = [
+    { id: 0, kind: 'paragraph', text: 'Ketentuan per\u00ADjanjian ini berlaku penuh.' },
+    { id: 1, kind: 'paragraph', text: 'Dokumen ke\u00AD\nsepakatan versi lama.' },
+    {
+      id: 2,
+      kind: 'table',
+      text: 'per\u00ADjanjian | aktif',
+      tableRows: [['per\u00ADjanjian', 'aktif']],
+    },
+  ];
+  const newDocs: DocBlock[] = [
+    { id: 0, kind: 'paragraph', text: 'Ketentuan perjanjian ini berlaku penuh.' },
+    { id: 1, kind: 'paragraph', text: 'Dokumen kesepakatan versi baru.' },
+    {
+      id: 2,
+      kind: 'table',
+      text: 'perjanjian | aktif',
+      tableRows: [['perjanjian', 'aktif']],
+    },
+  ];
 
   const strict = computeDocumentDiff(oldDocs, newDocs, {
     mode: 'text',
@@ -87,7 +99,7 @@ test('respects ignoreSoftHyphen at paragraph and word-diff levels', () => {
     ignoreCase: false,
     ignoreSoftHyphen: false,
   });
-  assert.equal(strict.stats.totalChanges, 2);
+  assert.equal(strict.stats.totalChanges, 3);
 
   const ignored = computeDocumentDiff(oldDocs, newDocs, {
     mode: 'text',
@@ -95,15 +107,27 @@ test('respects ignoreSoftHyphen at paragraph and word-diff levels', () => {
     ignoreCase: false,
     ignoreSoftHyphen: true,
   });
-  assert.equal(ignored.stats.equalCount, 1);
+  assert.equal(ignored.stats.equalCount, 2);
   assert.equal(ignored.stats.modifiedCount, 1);
   assert.equal(ignored.stats.totalChanges, 1);
 
+  // Equal paragraph & table rows must render clean joined words (no stray U+00AD or spaces)
+  assert.equal(ignored.rows[0].type, 'equal');
+  assert.equal(ignored.rows[0].oldBlock?.text, 'Ketentuan perjanjian ini berlaku penuh.');
+  assert.equal(ignored.rows[0].oldBlock?.text.includes('\u00AD'), false);
+  assert.equal(ignored.rows[2].type, 'equal');
+  assert.deepEqual(ignored.rows[2].oldBlock?.tableRows, [['perjanjian', 'aktif']]);
+
+  // Modified row with soft-hyphen + newline must rejoin into "kesepakatan" (not "ke sepakatan")
   const modRow = ignored.rows.find((r) => r.type === 'modify');
   assert.ok(modRow);
+  assert.equal(modRow.oldBlock?.text, 'Dokumen kesepakatan versi lama.');
   assert.ok(modRow.oldSpans?.some((s) => s.type === 'equal' && s.text.includes('kesepakatan')));
   assert.ok(modRow.oldSpans?.some((s) => s.type === 'delete' && s.text === 'lama'));
   assert.ok(modRow.newSpans?.some((s) => s.type === 'insert' && s.text === 'baru'));
+
+  // Original input blocks must remain unmutated so unchecking restores strict detection
+  assert.equal(oldDocs[0].text, 'Ketentuan per\u00ADjanjian ini berlaku penuh.');
 });
 
 test('computeWordDiff highlights exact inserted and deleted words and coalesces multi-word phrases', () => {

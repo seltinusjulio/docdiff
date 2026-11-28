@@ -13,9 +13,11 @@ import type {
   DiffRow,
   DocBlock,
   DocImage,
+  DocRun,
   ViewMode,
   WordSpan,
 } from '../types/diff';
+import { buildBlockInlineStyle } from '../utils/fontStyle';
 import {
   computeSyncedScrollTop,
   computeVisibleSlice,
@@ -134,10 +136,28 @@ function blockTypographyClass(kind?: DocBlock['kind']): string {
   }
 }
 
-const BlockTable: React.FC<{ rows: string[][]; searchQuery: string }> = ({
-  rows,
-  searchQuery,
-}) => (
+function renderDocRuns(
+  runs: DocRun[],
+  searchQuery: string,
+  allowColor: boolean,
+): React.ReactNode {
+  return runs.map((run, idx) => (
+    <span
+      key={idx}
+      className={blockStyleClasses(run.style, true)}
+      style={buildBlockInlineStyle(run.style, true, allowColor)}
+    >
+      {highlightSearch(run.text, searchQuery)}
+    </span>
+  ));
+}
+
+const BlockTable: React.FC<{
+  rows: string[][];
+  cellStyles?: Array<Array<BlockStyle | undefined>>;
+  showStyleVisuals: boolean;
+  searchQuery: string;
+}> = ({ rows, cellStyles, showStyleVisuals, searchQuery }) => (
   <div className="overflow-x-auto rounded border border-slate-200/90 bg-white/80">
     <table className="w-full border-collapse text-left text-xs">
       <tbody>
@@ -150,14 +170,18 @@ const BlockTable: React.FC<{ rows: string[][]; searchQuery: string }> = ({
                 : 'border-t border-slate-200/80'
             }
           >
-            {cells.map((cell, cIdx) => (
-              <td
-                key={cIdx}
-                className="border-r border-slate-200/70 px-2.5 py-1.5 last:border-r-0 align-top"
-              >
-                {highlightSearch(cell, searchQuery)}
-              </td>
-            ))}
+            {cells.map((cell, cIdx) => {
+              const cellStyle = cellStyles?.[rIdx]?.[cIdx];
+              return (
+                <td
+                  key={cIdx}
+                  className={`border-r border-slate-200/70 px-2.5 py-1.5 last:border-r-0 align-top ${blockStyleClasses(cellStyle, showStyleVisuals)}`}
+                  style={buildBlockInlineStyle(cellStyle, showStyleVisuals, true)}
+                >
+                  {highlightSearch(cell, searchQuery)}
+                </td>
+              );
+            })}
           </tr>
         ))}
       </tbody>
@@ -345,15 +369,16 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
               block.kind === 'image' && block.image ? (
                 <BlockImage image={block.image} onLoadImage={reportHeight} />
               ) : block.kind === 'table' && block.tableRows ? (
-                <BlockTable rows={block.tableRows} searchQuery={searchQuery} />
+                <BlockTable
+                  rows={block.tableRows}
+                  cellStyles={block.tableCellStyles}
+                  showStyleVisuals={showStyleVisuals}
+                  searchQuery={searchQuery}
+                />
               ) : row.type === 'modify' && (isLeft ? row.oldSpans : row.newSpans) ? (
                 <p
                   className={styleCls}
-                  style={
-                    showStyleVisuals && block.style?.color
-                      ? { color: block.style.color }
-                      : undefined
-                  }
+                  style={buildBlockInlineStyle(block.style, showStyleVisuals, true)}
                 >
                   {block.kind === 'list' && (
                     <span className="mr-1.5 text-slate-400" aria-hidden="true">
@@ -375,18 +400,24 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
                         ? 'text-emerald-950'
                         : ''
                   }`}
-                  style={
-                    showStyleVisuals && block.style?.color && row.type !== 'delete' && row.type !== 'insert'
-                      ? { color: block.style.color }
-                      : undefined
-                  }
+                  style={buildBlockInlineStyle(
+                    block.style,
+                    showStyleVisuals,
+                    row.type !== 'delete' && row.type !== 'insert',
+                  )}
                 >
                   {block.kind === 'list' && (
                     <span className="mr-1.5 text-slate-400" aria-hidden="true">
                       •
                     </span>
                   )}
-                  {highlightSearch(block.text, searchQuery)}
+                  {showStyleVisuals && block.runs
+                    ? renderDocRuns(
+                        block.runs,
+                        searchQuery,
+                        row.type !== 'delete' && row.type !== 'insert',
+                      )
+                    : highlightSearch(block.text, searchQuery)}
                 </p>
               )
             ) : (
@@ -525,18 +556,31 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                   {row.type === 'modify' && row.oldBlock?.tableRows && (
                     <div>
                       <p className="mb-1 text-[11px] font-medium text-rose-700">Tabel Sebelumnya:</p>
-                      <BlockTable rows={row.oldBlock.tableRows} searchQuery={searchQuery} />
+                      <BlockTable
+                        rows={row.oldBlock.tableRows}
+                        cellStyles={row.oldBlock.tableCellStyles}
+                        showStyleVisuals={showStyleVisuals}
+                        searchQuery={searchQuery}
+                      />
                     </div>
                   )}
                   <div>
                     {row.type === 'modify' && (
                       <p className="mb-1 text-[11px] font-medium text-emerald-700">Tabel Revisi:</p>
                     )}
-                    <BlockTable rows={primaryBlock.tableRows} searchQuery={searchQuery} />
+                    <BlockTable
+                      rows={primaryBlock.tableRows}
+                      cellStyles={primaryBlock.tableCellStyles}
+                      showStyleVisuals={showStyleVisuals}
+                      searchQuery={searchQuery}
+                    />
                   </div>
                 </div>
               ) : row.type === 'modify' && row.unifiedSpans ? (
-                <p className={blockStyleClasses(primaryBlock?.style, showStyleVisuals)}>
+                <p
+                  className={blockStyleClasses(primaryBlock?.style, showStyleVisuals)}
+                  style={buildBlockInlineStyle(primaryBlock?.style, showStyleVisuals, true)}
+                >
                   {primaryBlock?.kind === 'list' && (
                     <span className="mr-1.5 text-slate-400" aria-hidden="true">
                       •
@@ -545,13 +589,26 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                   {renderSpans(row.unifiedSpans, searchQuery, 'unified')}
                 </p>
               ) : (
-                <p className={blockStyleClasses(primaryBlock?.style, showStyleVisuals)}>
+                <p
+                  className={blockStyleClasses(primaryBlock?.style, showStyleVisuals)}
+                  style={buildBlockInlineStyle(
+                    primaryBlock?.style,
+                    showStyleVisuals,
+                    row.type !== 'delete' && row.type !== 'insert',
+                  )}
+                >
                   {primaryBlock?.kind === 'list' && (
                     <span className="mr-1.5 text-slate-400" aria-hidden="true">
                       •
                     </span>
                   )}
-                  {highlightSearch(primaryBlock?.text ?? '', searchQuery)}
+                  {showStyleVisuals && primaryBlock?.runs
+                    ? renderDocRuns(
+                        primaryBlock.runs,
+                        searchQuery,
+                        row.type !== 'delete' && row.type !== 'insert',
+                      )
+                    : highlightSearch(primaryBlock?.text ?? '', searchQuery)}
                 </p>
               )}
               {showStyleVisuals && <StyleChangeNotes notes={row.styleChanges} />}
@@ -608,14 +665,31 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
               row.oldBlock.kind === 'image' && row.oldBlock.image ? (
                 <BlockImage image={row.oldBlock.image} onLoadImage={reportHeight} />
               ) : row.oldBlock.kind === 'table' && row.oldBlock.tableRows ? (
-                <BlockTable rows={row.oldBlock.tableRows} searchQuery={searchQuery} />
+                <BlockTable
+                  rows={row.oldBlock.tableRows}
+                  cellStyles={row.oldBlock.tableCellStyles}
+                  showStyleVisuals={showStyleVisuals}
+                  searchQuery={searchQuery}
+                />
               ) : row.type === 'modify' && row.oldSpans ? (
-                <p className={blockStyleClasses(row.oldBlock.style, showStyleVisuals)}>
+                <p
+                  className={blockStyleClasses(row.oldBlock.style, showStyleVisuals)}
+                  style={buildBlockInlineStyle(row.oldBlock.style, showStyleVisuals, true)}
+                >
                   {renderSpans(row.oldSpans, searchQuery, 'old')}
                 </p>
               ) : (
-                <p className={blockStyleClasses(row.oldBlock.style, showStyleVisuals)}>
-                  {highlightSearch(row.oldBlock.text, searchQuery)}
+                <p
+                  className={blockStyleClasses(row.oldBlock.style, showStyleVisuals)}
+                  style={buildBlockInlineStyle(
+                    row.oldBlock.style,
+                    showStyleVisuals,
+                    row.type !== 'delete',
+                  )}
+                >
+                  {showStyleVisuals && row.oldBlock.runs
+                    ? renderDocRuns(row.oldBlock.runs, searchQuery, row.type !== 'delete')
+                    : highlightSearch(row.oldBlock.text, searchQuery)}
                 </p>
               )
             ) : (
@@ -638,14 +712,31 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
               row.newBlock.kind === 'image' && row.newBlock.image ? (
                 <BlockImage image={row.newBlock.image} onLoadImage={reportHeight} />
               ) : row.newBlock.kind === 'table' && row.newBlock.tableRows ? (
-                <BlockTable rows={row.newBlock.tableRows} searchQuery={searchQuery} />
+                <BlockTable
+                  rows={row.newBlock.tableRows}
+                  cellStyles={row.newBlock.tableCellStyles}
+                  showStyleVisuals={showStyleVisuals}
+                  searchQuery={searchQuery}
+                />
               ) : row.type === 'modify' && row.newSpans ? (
-                <p className={blockStyleClasses(row.newBlock.style, showStyleVisuals)}>
+                <p
+                  className={blockStyleClasses(row.newBlock.style, showStyleVisuals)}
+                  style={buildBlockInlineStyle(row.newBlock.style, showStyleVisuals, true)}
+                >
                   {renderSpans(row.newSpans, searchQuery, 'new')}
                 </p>
               ) : (
-                <p className={blockStyleClasses(row.newBlock.style, showStyleVisuals)}>
-                  {highlightSearch(row.newBlock.text, searchQuery)}
+                <p
+                  className={blockStyleClasses(row.newBlock.style, showStyleVisuals)}
+                  style={buildBlockInlineStyle(
+                    row.newBlock.style,
+                    showStyleVisuals,
+                    row.type !== 'insert',
+                  )}
+                >
+                  {showStyleVisuals && row.newBlock.runs
+                    ? renderDocRuns(row.newBlock.runs, searchQuery, row.type !== 'insert')
+                    : highlightSearch(row.newBlock.text, searchQuery)}
                 </p>
               )
             ) : (

@@ -7,6 +7,8 @@ import type { DiffResult, DiffRow, ParsedDocument, PdfExportOptions } from '../t
  */
 function sanitizePdfText(text: string): string {
   return text
+    .replace(/\u00AD[ \t]*\r?\n[ \t]*/g, '')
+    .replace(/\u00AD/g, '')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/\u2014/g, '--')

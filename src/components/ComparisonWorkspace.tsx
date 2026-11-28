@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, ChevronDown, ChevronUp, Link2, Search, Unlink2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeftRight,
+  ChevronDown,
+  ChevronUp,
+  Link2,
+  Search,
+  Unlink2,
+  X,
+} from 'lucide-react';
 import type {
   DiffOptions,
   DiffResult,
@@ -23,6 +32,8 @@ interface ComparisonWorkspaceProps {
   diff: DiffResult;
   options: DiffOptions;
   recalculating: boolean;
+  errorMessage?: string | null;
+  onDismissError?: () => void;
   mobileSidebarOpen: boolean;
   onCloseMobileSidebar: () => void;
   onChangeOptions: (next: DiffOptions) => void;
@@ -43,6 +54,8 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
   diff,
   options,
   recalculating,
+  errorMessage = null,
+  onDismissError,
   mobileSidebarOpen,
   onCloseMobileSidebar,
   onChangeOptions,
@@ -493,6 +506,29 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Error Feedback Banner */}
+        {errorMessage && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+              <p className="min-w-0 break-words">{errorMessage}</p>
+            </div>
+            {onDismissError && (
+              <button
+                type="button"
+                onClick={onDismissError}
+                aria-label="Tutup pesan kesalahan"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-rose-700 transition-colors hover:bg-rose-100 hover:text-rose-900"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Filter / Search Status Strip */}
         {(filter !== 'all' || trimmedQuery !== '' || recalculating) && (

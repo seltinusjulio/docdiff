@@ -10,12 +10,23 @@ type PendingTask = {
   timer: ReturnType<typeof setTimeout>;
 };
 
-const WORKER_TIMEOUT_MS = 30_000;
+export const WORKER_TIMEOUT_MS = 45_000;
 
 let workerInstance: Worker | null = null;
 let workerFailed = false;
 let nextRequestId = 1;
 const pending = new Map<number, PendingTask>();
+
+/** Resets worker singleton state (used in automated tests). */
+export function resetDiffWorkerState(): void {
+  workerInstance?.terminate();
+  workerInstance = null;
+  workerFailed = false;
+  for (const task of pending.values()) {
+    clearTimeout(task.timer);
+  }
+  pending.clear();
+}
 
 function failWorkerAndFallback(): void {
   workerFailed = true;
@@ -82,9 +93,7 @@ export async function parseDocxAsync(
   return new Promise<ParsedDocument>((resolve, reject) => {
     const id = nextRequestId++;
     const timer = setTimeout(() => {
-      const task = pending.get(id);
-      if (!task) return;
-      pending.delete(id);
+      if (!pending.has(id)) return;
       failWorkerAndFallback();
     }, WORKER_TIMEOUT_MS);
 
@@ -132,9 +141,7 @@ export async function computeDiffAsync(
   return new Promise<DiffResult>((resolve, reject) => {
     const id = nextRequestId++;
     const timer = setTimeout(() => {
-      const task = pending.get(id);
-      if (!task) return;
-      pending.delete(id);
+      if (!pending.has(id)) return;
       failWorkerAndFallback();
     }, WORKER_TIMEOUT_MS);
 

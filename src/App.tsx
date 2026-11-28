@@ -250,6 +250,8 @@ export default function App() {
             diff={diffResult}
             options={options}
             recalculating={recalculating}
+            errorMessage={errorMessage}
+            onDismissError={() => setErrorMessage(null)}
             mobileSidebarOpen={mobileSidebarOpen}
             onCloseMobileSidebar={() => setMobileSidebarOpen(false)}
             onChangeOptions={handleChangeOptions}

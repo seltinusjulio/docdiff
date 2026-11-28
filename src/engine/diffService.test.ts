@@ -1,6 +1,11 @@
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
-import { computeDiffAsync, parseDocxAsync } from './diffService';
+import {
+  computeDiffAsync,
+  parseDocxAsync,
+  resetDiffWorkerState,
+  WORKER_TIMEOUT_MS,
+} from './diffService';
 import { generateSampleDocxPair } from './sampleDocuments';
 
 test('diffService falls back cleanly to main-thread execution when Worker is unavailable', async () => {
@@ -32,4 +37,41 @@ test('diffService rejects invalid binary payloads cleanly', async () => {
     () => parseDocxAsync(bad, 'rusak.docx', bad.byteLength),
     /bukan dokumen DOCX yang valid/i,
   );
+});
+
+test('diffService resolves timed-out Worker tasks via fallback instead of hanging', async () => {
+  resetDiffWorkerState();
+  vi.useFakeTimers();
+
+  let terminated = false;
+  class HungMockWorker {
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    onerror: ((event: ErrorEvent) => void) | null = null;
+    onmessageerror: ((event: MessageEvent) => void) | null = null;
+    postMessage(): void {
+      // Intentionally never responds to simulate a hung Web Worker
+    }
+    terminate(): void {
+      terminated = true;
+    }
+  }
+
+  const originalWorker = globalThis.Worker;
+  globalThis.Worker = HungMockWorker as unknown as typeof Worker;
+
+  try {
+    const { meta, oldBuffer } = generateSampleDocxPair('pks');
+    const parsePromise = parseDocxAsync(oldBuffer, meta.originalName, oldBuffer.byteLength);
+
+    await vi.advanceTimersByTimeAsync(WORKER_TIMEOUT_MS + 10);
+    const parsed = await parsePromise;
+
+    assert.equal(terminated, true);
+    assert.equal(parsed.fileName, meta.originalName);
+    assert.ok(parsed.blocks.length > 0);
+  } finally {
+    globalThis.Worker = originalWorker;
+    resetDiffWorkerState();
+    vi.useRealTimers();
+  }
 });

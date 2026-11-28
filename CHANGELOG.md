@@ -2,7 +2,7 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-11-28
 
 ### Ditambahkan
 - Overlay informasi versi di bilah navigasi atas dan modal **Catatan Perubahan** di dalam aplikasi yang menampilkan versi dari `package.json` serta isi `CHANGELOG.md` secara 100% offline.
@@ -17,6 +17,7 @@ Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format 
 - Support embedded fonts and improve soft hyphen handling. (`eb07393`)
 - Add ignoreSoftHyphen option for comparison. (`1e7adde`)
 - Initialize DocDiff application structure. (`4af6dbf`)
+- **version**: Add automated SemVer calculation. (`dba9797`)
 
 ### Diperbaiki
 - Indikator loading paralel pada kartu unggah **Dokumen Asli (A)** dan **Dokumen Revisi (B)** kini bekerja independen saat kedua dokumen diunggah bersamaan.

@@ -8,6 +8,7 @@
     "build": "vite build",
     "build:desktop": "node scripts/build-desktop.mjs",
     "version:sync": "node scripts/sync-version.mjs",
+    "changelog:generate": "node scripts/generate-changelog.js",
     "preview": "vite preview",
     "clean": "rm -rf dist coverage server.js",
     "typecheck": "tsc --noEmit",

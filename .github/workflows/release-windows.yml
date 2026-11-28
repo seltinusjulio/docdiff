@@ -85,6 +85,9 @@ jobs:
       - name: Synchronize release version
         run: node scripts/sync-version.mjs ${{ env.RELEASE_VERSION }}
 
+      - name: Update CHANGELOG.md from git history
+        run: node scripts/generate-changelog.js --version ${{ env.RELEASE_VERSION }}
+
       - name: Lint and run unit tests
         run: |
           npm run lint
@@ -122,13 +125,23 @@ jobs:
           "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Packaged $zipPath (SHA256: $hash)"
 
-      - name: Create and push git tag for manual dispatch
+      - name: Commit CHANGELOG.md and create git tag for manual dispatch
         if: github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           $tag = "${{ env.RELEASE_TAG }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git diff --quiet CHANGELOG.md
+          if ($LASTEXITCODE -ne 0 -and "${{ github.ref_type }}" -eq "branch") {
+            git add CHANGELOG.md
+            git commit -m "chore(changelog): update CHANGELOG.md for $tag [skip ci]"
+            git push origin HEAD
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "Lewati push commit CHANGELOG.md (branch mungkin diproteksi)."
+            }
+          }
 
           $existing = git tag -l $tag
           if (-not $existing) {

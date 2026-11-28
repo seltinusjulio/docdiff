@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -34,6 +36,9 @@ jobs:
             npm install
           fi
 
+      - name: Generate CHANGELOG.md from git history
+        run: node scripts/generate-changelog.js
+
       - name: Lint, test, and build
         run: |
           if [ "${{ github.event.repository.name }}" = "${{ github.repository_owner }}.github.io" ]; then
@@ -44,6 +49,19 @@ jobs:
           npm run lint
           npm test
           npm run build
+
+      - name: Commit updated CHANGELOG.md
+        if: github.ref_type == 'branch'
+        run: |
+          if ! git diff --quiet CHANGELOG.md; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add CHANGELOG.md
+            git commit -m "chore(changelog): update CHANGELOG.md [skip ci]"
+            git push || echo "Lewati push CHANGELOG.md (branch mungkin diproteksi)."
+          else
+            echo "CHANGELOG.md sudah mutakhir."
+          fi
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

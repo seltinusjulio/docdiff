@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-11-28
+
+### Ditambahkan
+- **ui**: Add error feedback banner. (`ea3c473`)
+
 ## [0.2.0] - 2026-11-28
 
 ### Ditambahkan

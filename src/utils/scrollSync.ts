@@ -101,3 +101,62 @@ export function createScrollSyncGuard() {
     },
   };
 }
+
+/**
+ * Binary-searches prefix-sum row offsets to locate the row currently anchored near
+ * the top of the viewport (`scrollTop + probeOffset`).
+ */
+export function findAnchorRowIndex(
+  offsets: Float64Array,
+  rowCount: number,
+  scrollTop: number,
+  probeOffset = 48,
+): number {
+  if (rowCount <= 0) return -1;
+  const targetY = Math.max(0, scrollTop + probeOffset);
+
+  let lo = 0;
+  let hi = rowCount - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid + 1] <= targetY) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+/**
+ * Resolves a previously viewed `targetRowId` inside a newly filtered list of rows
+ * (assumed sorted in ascending `id` order). Returns the exact matching index if present,
+ * or the closest neighboring row index when the exact row is filtered out.
+ */
+export function resolveAnchorRowInList(
+  rows: ReadonlyArray<{ id: number }>,
+  targetRowId: number,
+): number {
+  const n = rows.length;
+  if (n === 0) return -1;
+
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid].id < targetRowId) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+
+  if (rows[lo].id === targetRowId) return lo;
+  if (lo > 0) {
+    const prevDist = Math.abs(targetRowId - rows[lo - 1].id);
+    const currDist = Math.abs(rows[lo].id - targetRowId);
+    if (prevDist < currDist) return lo - 1;
+  }
+  return lo;
+}
+

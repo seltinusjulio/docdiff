@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,11 +23,26 @@ import {
   computeSyncedScrollTop,
   computeVisibleSlice,
   createScrollSyncGuard,
+  findAnchorRowIndex,
+  resolveAnchorRowInList,
   type ScrollPaneSide,
 } from '../utils/scrollSync';
 
+export interface ViewportScrollAnchor {
+  rowId: number;
+  changeIndex: number;
+  alignTopOffset: number;
+}
+
+export interface ScrollToIndexOptions {
+  behavior?: ScrollBehavior;
+  alignTopOffset?: number;
+  pinRowId?: number;
+}
+
 export interface VirtualizedDiffHandle {
-  scrollToFilteredIndex: (index: number) => void;
+  scrollToFilteredIndex: (index: number, options?: ScrollToIndexOptions) => void;
+  captureVisibleAnchor: (preferredRowId?: number | null) => ViewportScrollAnchor | null;
 }
 
 interface VirtualizedDiffViewportProps {
@@ -827,6 +843,15 @@ export const VirtualizedDiffViewport = forwardRef<
     const syncGuardRef = useRef(createScrollSyncGuard());
     const releaseTimerRef = useRef<number | null>(null);
     const pendingFlushRef = useRef<number | null>(null);
+    const pinnedAnchorRef = useRef<{
+      rowId: number;
+      alignTopOffset: number;
+      expiresAt: number;
+    } | null>(null);
+
+    const clearPinnedAnchor = useCallback(() => {
+      pinnedAnchorRef.current = null;
+    }, []);
 
     const scheduleFlush = useCallback(() => {
       if (pendingFlushRef.current === null) {
@@ -1002,21 +1027,121 @@ export const VirtualizedDiffViewport = forwardRef<
       [syncScroll],
     );
 
+    const applyInstantScrollTop = useCallback(
+      (targetTop: number) => {
+        if (isDualPane) {
+          const leftEl = leftScrollRef.current;
+          const rightEl = rightScrollRef.current;
+          syncGuardRef.current.shouldPropagate('left');
+          if (leftEl) leftEl.scrollTop = targetTop;
+          if (rightEl) rightEl.scrollTop = targetTop;
+          setLeftScrollTop(targetTop);
+          setRightScrollTop(targetTop);
+          if (releaseTimerRef.current !== null) window.clearTimeout(releaseTimerRef.current);
+          releaseTimerRef.current = window.setTimeout(() => {
+            syncGuardRef.current.release();
+          }, 50);
+        } else {
+          const el = singleScrollRef.current;
+          if (el) el.scrollTop = targetTop;
+          setSingleScrollTop(targetTop);
+        }
+      },
+      [isDualPane],
+    );
+
+    // Keep newly-anchored row pinned in place during initial post-jump height measurements
+    useLayoutEffect(() => {
+      const pinned = pinnedAnchorRef.current;
+      if (!pinned) return;
+      if (performance.now() > pinned.expiresAt) {
+        pinnedAnchorRef.current = null;
+        return;
+      }
+      const idx = resolveAnchorRowInList(rows, pinned.rowId);
+      if (idx < 0 || rows[idx]?.id !== pinned.rowId) return;
+
+      const desiredTop = Math.max(0, offsets[idx] - pinned.alignTopOffset);
+      const currentTop = isDualPane
+        ? (leftScrollRef.current?.scrollTop ?? 0)
+        : (singleScrollRef.current?.scrollTop ?? 0);
+
+      if (Math.abs(currentTop - desiredTop) > 1) {
+        applyInstantScrollTop(desiredTop);
+      }
+    }, [offsets, rows, isDualPane, applyInstantScrollTop]);
+
     useImperativeHandle(
       ref,
       () => ({
-        scrollToFilteredIndex(index: number) {
+        scrollToFilteredIndex(index: number, scrollOptions?: ScrollToIndexOptions) {
           if (index < 0 || index >= rows.length) return;
-          const targetTop = Math.max(0, offsets[index] - 72);
-          if (isDualPane) {
-            leftScrollRef.current?.scrollTo({ top: targetTop, behavior: 'smooth' });
-            rightScrollRef.current?.scrollTo({ top: targetTop, behavior: 'smooth' });
+          const alignTopOffset = scrollOptions?.alignTopOffset ?? 72;
+          const behavior = scrollOptions?.behavior ?? 'smooth';
+          const targetTop = Math.max(0, offsets[index] - alignTopOffset);
+
+          if (scrollOptions?.pinRowId !== undefined) {
+            pinnedAnchorRef.current = {
+              rowId: scrollOptions.pinRowId,
+              alignTopOffset,
+              expiresAt: performance.now() + 350,
+            };
           } else {
-            singleScrollRef.current?.scrollTo({ top: targetTop, behavior: 'smooth' });
+            pinnedAnchorRef.current = null;
+          }
+
+          if (behavior === 'instant' || behavior === 'auto') {
+            applyInstantScrollTop(targetTop);
+          } else if (isDualPane) {
+            leftScrollRef.current?.scrollTo({ top: targetTop, behavior });
+            rightScrollRef.current?.scrollTo({ top: targetTop, behavior });
+          } else {
+            singleScrollRef.current?.scrollTo({ top: targetTop, behavior });
           }
         },
+        captureVisibleAnchor(preferredRowId?: number | null): ViewportScrollAnchor | null {
+          if (rows.length === 0) return null;
+          const currentTop = isDualPane
+            ? (leftScrollRef.current?.scrollTop ?? leftScrollTop)
+            : (singleScrollRef.current?.scrollTop ?? singleScrollTop);
+          const maxOffset = Math.max(72, viewportHeight - 120);
+
+          if (preferredRowId != null) {
+            const prefIdx = resolveAnchorRowInList(rows, preferredRowId);
+            if (prefIdx >= 0 && rows[prefIdx].id === preferredRowId) {
+              const rowTop = offsets[prefIdx];
+              const rowBottom = offsets[prefIdx + 1];
+              const isInViewport =
+                rowBottom > currentTop + 8 && rowTop < currentTop + viewportHeight - 8;
+              if (isInViewport) {
+                return {
+                  rowId: preferredRowId,
+                  changeIndex: rows[prefIdx].changeIndex,
+                  alignTopOffset: Math.min(Math.max(rowTop - currentTop, 24), maxOffset),
+                };
+              }
+            }
+          }
+
+          const anchorIdx = findAnchorRowIndex(offsets, rows.length, currentTop, 48);
+          if (anchorIdx < 0) return null;
+          const row = rows[anchorIdx];
+          return {
+            rowId: row.id,
+            changeIndex: row.changeIndex,
+            alignTopOffset: Math.min(Math.max(offsets[anchorIdx] - currentTop, 24), 96),
+          };
+        },
       }),
-      [offsets, rows.length, isDualPane],
+      [
+        offsets,
+        rows,
+        isDualPane,
+        leftScrollTop,
+        singleScrollTop,
+        viewportHeight,
+        applyInstantScrollTop,
+      ],
     );
 
     const singleSlice = useMemo(
@@ -1077,6 +1202,9 @@ export const VirtualizedDiffViewport = forwardRef<
               data-testid="pane-scroll-left"
               aria-label="Panel gulir Dokumen Asli (A)"
               onScroll={() => handlePaneScroll('left')}
+              onWheel={clearPinnedAnchor}
+              onTouchStart={clearPinnedAnchor}
+              onPointerDown={clearPinnedAnchor}
               className="diff-scroll relative min-h-0 flex-1 overflow-y-auto"
             >
               <div style={{ height: `${totalHeight}px` }} className="relative w-full">
@@ -1117,6 +1245,9 @@ export const VirtualizedDiffViewport = forwardRef<
               data-testid="pane-scroll-right"
               aria-label="Panel gulir Dokumen Revisi (B)"
               onScroll={() => handlePaneScroll('right')}
+              onWheel={clearPinnedAnchor}
+              onTouchStart={clearPinnedAnchor}
+              onPointerDown={clearPinnedAnchor}
               className="diff-scroll relative min-h-0 flex-1 overflow-y-auto"
             >
               <div style={{ height: `${totalHeight}px` }} className="relative w-full">
@@ -1183,6 +1314,9 @@ export const VirtualizedDiffViewport = forwardRef<
           ref={singleScrollRef}
           data-testid="diff-scroll-container"
           onScroll={(e) => setSingleScrollTop(e.currentTarget.scrollTop)}
+          onWheel={clearPinnedAnchor}
+          onTouchStart={clearPinnedAnchor}
+          onPointerDown={clearPinnedAnchor}
           className="diff-scroll relative min-h-0 flex-1 overflow-y-auto"
         >
           <div style={{ height: `${totalHeight}px` }} className="relative w-full">

@@ -4,6 +4,8 @@ import {
   computeSyncedScrollTop,
   computeVisibleSlice,
   createScrollSyncGuard,
+  findAnchorRowIndex,
+  resolveAnchorRowInList,
 } from './scrollSync';
 
 test('computeSyncedScrollTop maps 1:1 when pane scroll heights match', () => {
@@ -47,3 +49,28 @@ test('createScrollSyncGuard suppresses follower echo and releases cleanly', () =
   assert.equal(guard.shouldPropagate('right'), true);
   assert.equal(guard.shouldPropagate('left'), false);
 });
+
+test('findAnchorRowIndex locates the main visible row near the top of the viewport', () => {
+  const offsets = new Float64Array([0, 60, 140, 200, 300]);
+  assert.equal(findAnchorRowIndex(offsets, 4, 0, 48), 0);
+  // ScrollTop 55 + probe 48 = 103 -> inside row 1 [60, 140)
+  assert.equal(findAnchorRowIndex(offsets, 4, 55, 48), 1);
+  // Past end clamps safely to last row
+  assert.equal(findAnchorRowIndex(offsets, 4, 500, 48), 3);
+  assert.equal(findAnchorRowIndex(new Float64Array([0]), 0, 0, 48), -1);
+});
+
+test('resolveAnchorRowInList finds exact row id or nearest neighbor when switching filters', () => {
+  const allRows = [{ id: 0 }, { id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }];
+  const changesOnly = [{ id: 1 }, { id: 4 }];
+
+  // Switching from "Perubahan" (row id 4) -> "Semua" lands on exact index 4
+  assert.equal(resolveAnchorRowInList(allRows, 4), 4);
+  // Switching from "Semua" (row id 3) -> "Perubahan" lands on nearest change (id 4, index 1)
+  assert.equal(resolveAnchorRowInList(changesOnly, 3), 1);
+  // Switching from "Semua" (row id 2) -> "Perubahan" lands on nearest change (id 1, index 0)
+  assert.equal(resolveAnchorRowInList(changesOnly, 2), 0);
+  // Empty list returns -1
+  assert.equal(resolveAnchorRowInList([], 4), -1);
+});
+

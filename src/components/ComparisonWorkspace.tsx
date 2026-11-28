@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeftRight, ChevronDown, ChevronUp, Link2, Search, Unlink2, X } from 'lucide-react';
 import type {
   DiffOptions,
@@ -8,10 +8,12 @@ import type {
   ParsedDocument,
   ViewMode,
 } from '../types/diff';
+import { resolveAnchorRowInList } from '../utils/scrollSync';
 import { findSearchMatches, stepSearchMatchIndex } from '../utils/searchHelpers';
 import { ChangeSidebar } from './ChangeSidebar';
 import {
   VirtualizedDiffViewport,
+  type ViewportScrollAnchor,
   type VirtualizedDiffHandle,
 } from './VirtualizedDiffViewport';
 
@@ -62,6 +64,10 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
 
   const viewportRef = useRef<VirtualizedDiffHandle>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const pendingAnchorRef = useRef<
+    (ViewportScrollAnchor & { targetFilter: FilterType; targetViewMode: ViewMode }) | null
+  >(null);
+  const suppressNextSearchAutoScrollRef = useRef(false);
 
   const activeChangeIndex =
     diff.changeRowIndices.length === 0
@@ -104,8 +110,28 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
         ? Math.min(Math.max(searchCursor.index, 0), searchMatches.matchingRowIndices.length - 1)
         : 0;
 
-  // Auto-scroll DOM to first match whenever query or match set updates
+  // Restore scroll position to the exact section the user was viewing after filter/view switch
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    if (!anchor || anchor.targetFilter !== filter || anchor.targetViewMode !== viewMode) return;
+    pendingAnchorRef.current = null;
+
+    const targetIdx = resolveAnchorRowInList(visibleRows, anchor.rowId);
+    if (targetIdx !== -1) {
+      viewportRef.current?.scrollToFilteredIndex(targetIdx, {
+        behavior: 'instant',
+        alignTopOffset: anchor.alignTopOffset,
+        pinRowId: visibleRows[targetIdx].id,
+      });
+    }
+  }, [visibleRows, filter, viewMode]);
+
+  // Auto-scroll DOM to first match whenever query or match set updates (unless preserving anchor)
   useEffect(() => {
+    if (suppressNextSearchAutoScrollRef.current) {
+      suppressNextSearchAutoScrollRef.current = false;
+      return;
+    }
     if (!trimmedQuery || searchMatches.matchingRowIndices.length === 0) return;
     viewportRef.current?.scrollToFilteredIndex(searchMatches.matchingRowIndices[0]);
   }, [trimmedQuery, searchMatches.matchingRowIndices]);
@@ -141,6 +167,39 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
     return diff.rows[rawRowIdx]?.id ?? null;
   }, [activeChangeIndex, diff]);
 
+  const captureAnchorBeforeTransition = useCallback(
+    (targetFilter: FilterType, targetViewMode: ViewMode) => {
+      const anchor = viewportRef.current?.captureVisibleAnchor(activeRowId) ?? null;
+      if (!anchor) return;
+      pendingAnchorRef.current = { ...anchor, targetFilter, targetViewMode };
+      if (anchor.changeIndex >= 0) {
+        setChangeCursor({ diff, index: anchor.changeIndex });
+      }
+      if (trimmedQuery) {
+        suppressNextSearchAutoScrollRef.current = true;
+      }
+    },
+    [activeRowId, diff, trimmedQuery],
+  );
+
+  const handleFilterChange = useCallback(
+    (nextFilter: FilterType) => {
+      if (nextFilter === filter) return;
+      captureAnchorBeforeTransition(nextFilter, viewMode);
+      setFilter(nextFilter);
+    },
+    [filter, viewMode, captureAnchorBeforeTransition],
+  );
+
+  const handleViewModeChange = useCallback(
+    (nextMode: ViewMode) => {
+      if (nextMode === viewMode) return;
+      captureAnchorBeforeTransition(filter, nextMode);
+      setViewMode(nextMode);
+    },
+    [filter, viewMode, captureAnchorBeforeTransition],
+  );
+
   const jumpToChange = useCallback(
     (nextChangeIdx: number) => {
       const total = diff.changeRowIndices.length;
@@ -156,14 +215,21 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
       if (posInVisible !== -1) {
         viewportRef.current?.scrollToFilteredIndex(posInVisible);
       } else {
+        pendingAnchorRef.current = {
+          rowId: targetRow.id,
+          changeIndex: wrapped,
+          alignTopOffset: 72,
+          targetFilter: 'all',
+          targetViewMode: viewMode,
+        };
+        if (trimmedQuery) {
+          suppressNextSearchAutoScrollRef.current = true;
+        }
         setFilter('all');
         setSearchOnlyMatches(false);
-        requestAnimationFrame(() => {
-          viewportRef.current?.scrollToFilteredIndex(rawRowIdx);
-        });
       }
     },
-    [diff, visibleRows],
+    [diff, visibleRows, trimmedQuery, viewMode],
   );
 
   // Keyboard shortcuts: Ctrl/Cmd+F focuses search bar; Alt+Down / Alt+Up steps changes
@@ -200,6 +266,14 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
     setSearchCursor({ query: '', index: 0 });
   }, []);
 
+  const handleResetFilters = useCallback(() => {
+    if (filter !== 'all' || searchOnlyMatches) {
+      captureAnchorBeforeTransition('all', viewMode);
+    }
+    setFilter('all');
+    clearSearch();
+  }, [filter, viewMode, searchOnlyMatches, captureAnchorBeforeTransition, clearSearch]);
+
   const totalChanges = diff.changeRowIndices.length;
   const totalMatchRows = searchMatches.matchingRowIndices.length;
 
@@ -228,7 +302,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
             >
               <button
                 type="button"
-                onClick={() => setViewMode('split')}
+                onClick={() => handleViewModeChange('split')}
                 aria-pressed={viewMode === 'split'}
                 className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   viewMode === 'split'
@@ -240,7 +314,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode('unified')}
+                onClick={() => handleViewModeChange('unified')}
                 aria-pressed={viewMode === 'unified'}
                 className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   viewMode === 'unified'
@@ -262,7 +336,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setFilter(opt.id)}
+                  onClick={() => handleFilterChange(opt.id)}
                   aria-pressed={filter === opt.id}
                   className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     filter === opt.id
@@ -458,10 +532,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
               {(filter !== 'all' || trimmedQuery !== '') && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setFilter('all');
-                    clearSearch();
-                  }}
+                  onClick={handleResetFilters}
                   className="font-medium text-slate-700 underline-offset-2 hover:text-slate-900 hover:underline whitespace-nowrap"
                 >
                   Reset
@@ -484,10 +555,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
           activeSearchRowId={activeSearchRowId}
           searchQuery={trimmedQuery}
           onSelectRow={handleRowSelect}
-          onResetFilters={() => {
-            setFilter('all');
-            clearSearch();
-          }}
+          onResetFilters={handleResetFilters}
         />
       </main>
     </div>

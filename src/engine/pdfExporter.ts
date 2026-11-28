@@ -72,6 +72,7 @@ export interface PdfGenerationSummary {
   pageCount: number;
   exportedRows: number;
   fileName: string;
+  bytes: Uint8Array;
 }
 
 /**
@@ -446,6 +447,8 @@ export function exportComparisonToPdf(
     ? options.fileName.trim()
     : `${options.fileName.trim() || 'laporan-perbandingan'}.pdf`;
 
+  const bytes = new Uint8Array(doc.output('arraybuffer'));
+
   if (triggerDownload) {
     doc.save(safeName);
   }
@@ -454,6 +457,7 @@ export function exportComparisonToPdf(
     pageCount: totalPages,
     exportedRows: rowsToExport.length,
     fileName: safeName,
+    bytes,
   };
 }
 

@@ -6,7 +6,11 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(({command}) => {
-  const rawBase = command === 'serve' ? '/' : (process.env.VITE_BASE_PATH || './');
+  const isTauriBuild = Boolean(
+    process.env.TAURI_ENV_PLATFORM || process.env.VITE_TAURI_BUILD === '1',
+  );
+  const rawBase =
+    command === 'serve' ? '/' : isTauriBuild ? './' : (process.env.VITE_BASE_PATH || './');
   const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
   const manifestRoot = base === './' ? './' : base;
   const iconPrefix = base === './' ? '' : base;
@@ -16,7 +20,9 @@ export default defineConfig(({command}) => {
     plugins: [
       react(),
       tailwindcss(),
-      VitePWA({
+      ...(!isTauriBuild
+        ? [
+            VitePWA({
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
@@ -87,7 +93,25 @@ export default defineConfig(({command}) => {
           enabled: true,
           type: 'module',
         },
-      }),
+            }),
+          ]
+        : [
+            {
+              name: 'tauri-pwa-register-noop',
+              resolveId(id: string) {
+                if (id === 'virtual:pwa-register') {
+                  return '\0virtual:pwa-register';
+                }
+                return null;
+              },
+              load(id: string) {
+                if (id === '\0virtual:pwa-register') {
+                  return 'export function registerSW() { return () => Promise.resolve(); }';
+                }
+                return null;
+              },
+            },
+          ]),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

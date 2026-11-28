@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, FileDown, X } from 'lucide-react';
 import { exportComparisonToPdf, type PdfGenerationSummary } from '../engine/pdfExporter';
 import type { DiffResult, ParsedDocument, PdfExportOptions } from '../types/diff';
+import { isTauriDesktop, saveBinaryFile } from '../utils/desktopBridge';
 
 interface ExportPdfModalProps {
   open: boolean;
@@ -61,33 +62,47 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
 
   const targetRowCount = scope === 'changes' ? diff.stats.totalChanges : diff.stats.totalRows;
 
+  const isDesktop = isTauriDesktop();
+
   const handleExport = () => {
     setExporting(true);
     setError(null);
+    setSummary(null);
     // Defer 1 frame so button loading feedback paints smoothly on huge documents
     requestAnimationFrame(() => {
-      try {
-        const result = exportComparisonToPdf(
-          docA,
-          docB,
-          diff,
-          {
-            scope,
-            layout,
-            includeSummary,
-            includeLineNumbers,
-            fileName,
-          },
-          true,
-        );
-        setSummary(result);
-      } catch (err) {
-        setError(
-          err instanceof Error ? err.message : 'Gagal membuat laporan PDF. Silakan coba lagi.',
-        );
-      } finally {
-        setExporting(false);
-      }
+      void (async () => {
+        try {
+          const result = exportComparisonToPdf(
+            docA,
+            docB,
+            diff,
+            {
+              scope,
+              layout,
+              includeSummary,
+              includeLineNumbers,
+              fileName,
+            },
+            false,
+          );
+          const saveOutcome = await saveBinaryFile({
+            bytes: result.bytes,
+            fileName: result.fileName,
+            mimeType: 'application/pdf',
+            filterName: 'Dokumen PDF',
+            extensions: ['pdf'],
+          });
+          if (saveOutcome.saved) {
+            setSummary(result);
+          }
+        } catch (err) {
+          setError(
+            err instanceof Error ? err.message : 'Gagal membuat laporan PDF. Silakan coba lagi.',
+          );
+        } finally {
+          setExporting(false);
+        }
+      })();
     });
   };
 
@@ -106,7 +121,9 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
               Ekspor Laporan Perbandingan PDF
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              PDF dibuat langsung secara offline di peramban Anda.
+              {isDesktop
+                ? 'PDF dibuat 100% offline dan disimpan langsung ke komputer Anda.'
+                : 'PDF dibuat langsung secara offline di peramban Anda.'}
             </p>
           </div>
           <button
@@ -261,8 +278,9 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
             >
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
               <span>
-                PDF berhasil diunduh: <strong>{summary.fileName}</strong> ({summary.pageCount}{' '}
-                halaman · {summary.exportedRows.toLocaleString('id-ID')} bagian).
+                {isDesktop ? 'PDF berhasil disimpan:' : 'PDF berhasil diunduh:'}{' '}
+                <strong>{summary.fileName}</strong> ({summary.pageCount} halaman ·{' '}
+                {summary.exportedRows.toLocaleString('id-ID')} bagian).
               </span>
             </div>
           )}
@@ -288,7 +306,7 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
               className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap shrink-0"
             >
               <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{exporting ? 'Membuat PDF...' : 'Unduh PDF'}</span>
+              <span>{exporting ? 'Membuat PDF...' : isDesktop ? 'Simpan PDF' : 'Unduh PDF'}</span>
             </button>
           </div>
         </div>

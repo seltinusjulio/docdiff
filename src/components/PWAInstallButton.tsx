@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { Download, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { isTauriDesktop } from '../utils/desktopBridge';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
-  if (isInstalled) {
+  if (isTauriDesktop() || isInstalled) {
     return null;
   }
 
@@ -84,7 +85,7 @@ export const PWAInstallButton: React.FC = () => {
 export const OfflineIndicator: React.FC = () => {
   const isOnline = useOnlineStatus();
 
-  if (isOnline) return null;
+  if (isTauriDesktop() || isOnline) return null;
 
   return (
     <div

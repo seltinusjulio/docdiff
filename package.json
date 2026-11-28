@@ -1,11 +1,13 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
+    "build:desktop": "node scripts/build-desktop.mjs",
+    "version:sync": "node scripts/sync-version.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist coverage server.js",
     "typecheck": "tsc --noEmit",

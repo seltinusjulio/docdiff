@@ -1,0 +1,171 @@
+name: Release DocDiff Windows Portable (Tauri)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versi rilis SemVer (contoh: 1.0.0 tanpa awalan v)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Tandai sebagai pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release version and tag
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $raw = "${{ inputs.version }}".Trim()
+          } else {
+            $raw = "${{ github.ref_name }}".Trim()
+          }
+
+          $clean = $raw -replace '^[vV]', ''
+          if ($clean -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "Format versi tidak valid: '$raw'. Gunakan format SemVer seperti 1.0.0 atau v1.0.0."
+          }
+
+          $tag = "v$clean"
+          $isPrerelease = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.prerelease }}"
+          } elseif ($clean -match '-') {
+            "true"
+          } else {
+            "false"
+          }
+
+          "RELEASE_VERSION=$clean" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "IS_PRERELEASE=$isPrerelease" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Resolved release: version=$clean tag=$tag prerelease=$isPrerelease"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) {
+            npm ci
+          } else {
+            npm install
+          }
+
+      - name: Synchronize release version
+        run: node scripts/sync-version.mjs ${{ env.RELEASE_VERSION }}
+
+      - name: Lint and run unit tests
+        run: |
+          npm run lint
+          npm test
+
+      - name: Generate Windows multi-resolution icons
+        run: npx --yes @tauri-apps/cli@^2 icon public/pwa-512x512.png
+
+      - name: Build Tauri v2 standalone Windows binary
+        run: npx --yes @tauri-apps/cli@^2 build --no-bundle
+
+      - name: Package Windows Portable ZIP and SHA-256 checksum
+        shell: pwsh
+        run: |
+          $exePath = "src-tauri/target/release/docdiff.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Binary release tidak ditemukan di $exePath"
+          }
+
+          $stageDir = "portable-stage"
+          $assetsDir = "release-assets"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+
+          Copy-Item $exePath -Destination "$stageDir/DocDiff.exe"
+          Copy-Item "src-tauri/README-WINDOWS.txt" -Destination "$stageDir/README-WINDOWS.txt"
+
+          $zipName = "DocDiff-${{ env.RELEASE_TAG }}-windows-x64-portable.zip"
+          $zipPath = Join-Path $assetsDir $zipName
+          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipPath -Force
+
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Out-File -FilePath (Join-Path $assetsDir "SHA256SUMS.txt") -Encoding utf8 -NoNewline
+
+          "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Packaged $zipPath (SHA256: $hash)"
+
+      - name: Create and push git tag for manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $tag = "${{ env.RELEASE_TAG }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          $existing = git tag -l $tag
+          if (-not $existing) {
+            git tag -a $tag -m "Release $tag"
+            git push origin $tag
+          } else {
+            Write-Host "Tag $tag sudah ada, melanjutkan publikasi rilis."
+          }
+
+      - name: Prepare combined release notes (CHANGELOG.md + guidance)
+        shell: pwsh
+        run: |
+          $changelog = node scripts/sync-version.mjs --extract-changelog ${{ env.RELEASE_VERSION }}
+          $lines = @()
+          $lines += "## Unduhan Windows Portable (100% Offline)"
+          $lines += ""
+          $lines += "- **Paket Portable:** ``${{ env.ZIP_NAME }}`` — ekstrak lalu jalankan ``DocDiff.exe`` tanpa instalasi."
+          $lines += "- **Checksum Verifikasi:** ``SHA256SUMS.txt``"
+          $lines += "- **Catatan SmartScreen:** Jika Windows menampilkan peringatan pada pembukaan pertama, klik **More info → Run anyway** (hanya sekali)."
+          if ($changelog) {
+            $lines += ""
+            $lines += "## Catatan Perubahan (${{ env.RELEASE_TAG }})"
+            $lines += ""
+            $lines += $changelog
+          }
+          $lines -join "`n" | Out-File -FilePath "release-body.md" -Encoding utf8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: DocDiff ${{ env.RELEASE_TAG }}
+          body_path: release-body.md
+          generate_release_notes: true
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
+          files: |
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

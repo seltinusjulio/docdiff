@@ -1,6 +1,7 @@
 import React from 'react';
 import { FileDown, PanelLeft, RotateCcw } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { VersionInfoOverlay } from './VersionInfoOverlay';
 
 interface TopBarProps {
   mode: 'upload' | 'compare';
@@ -8,6 +9,7 @@ interface TopBarProps {
   docBName?: string;
   onReset: () => void;
   onOpenPdfModal: () => void;
+  onOpenChangelog: () => void;
   onLoadQuickSample: () => void;
   onToggleMobileSidebar?: () => void;
   mobileSidebarOpen?: boolean;
@@ -19,6 +21,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   docBName,
   onReset,
   onOpenPdfModal,
+  onOpenChangelog,
   onLoadQuickSample,
   onToggleMobileSidebar,
   mobileSidebarOpen,
@@ -46,6 +49,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           DocDiff
         </button>
+
+        <VersionInfoOverlay onOpenChangelog={onOpenChangelog} />
 
         {mode === 'compare' && docAName && docBName && (
           <div className="hidden md:flex min-w-0 items-center gap-2 text-xs text-slate-500">

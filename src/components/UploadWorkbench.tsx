@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { CompareMode, ParsedDocument } from '../types/diff';
 import { SAMPLE_PRESETS, type SamplePresetMeta } from '../engine/sampleDocuments';
+import { APP_VERSION_LABEL } from '../utils/appMeta';
 
 interface UploadWorkbenchProps {
   docA: ParsedDocument | null;
@@ -27,6 +28,7 @@ interface UploadWorkbenchProps {
   onStartCompare: () => void;
   onLoadPreset: (presetId: SamplePresetMeta['id']) => void;
   onDownloadSamplePair: (presetId: SamplePresetMeta['id']) => void;
+  onOpenChangelog: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -204,6 +206,7 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
   onStartCompare,
   onLoadPreset,
   onDownloadSamplePair,
+  onOpenChangelog,
 }) => {
   const isAnyLoading = loadingA || loadingB || loadingPreset;
   const canCompare = Boolean(docA && docB && !isAnyLoading && !comparing);
@@ -417,6 +420,24 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
           </p>
         </div>
       </section>
+
+      {/* Quiet Editorial Footer with Version & Changelog Trigger */}
+      <footer className="mt-12 flex flex-col items-start justify-between gap-2 border-t border-slate-200 pt-6 text-xs text-slate-500 sm:flex-row sm:items-center">
+        <div className="flex items-center gap-2">
+          <span className="font-display font-semibold text-slate-700">DocDiff</span>
+          <span className="font-mono text-[11px] text-slate-500">{APP_VERSION_LABEL}</span>
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span>100% pemrosesan lokal tanpa unggah ke server</span>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenChangelog}
+          className="inline-flex items-center gap-1.5 font-medium text-slate-600 underline-offset-4 transition-colors hover:text-slate-900 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 rounded-sm"
+        >
+          <FileText className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+          <span>Catatan Perubahan (CHANGELOG.md)</span>
+        </button>
+      </footer>
     </main>
   );
 };

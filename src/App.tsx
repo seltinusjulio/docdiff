@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChangelogModal } from './components/ChangelogModal';
 import { ComparisonWorkspace } from './components/ComparisonWorkspace';
 import { ExportPdfModal } from './components/ExportPdfModal';
 import { OfflineIndicator } from './components/PWAInstallButton';
@@ -7,20 +8,18 @@ import { UploadWorkbench } from './components/UploadWorkbench';
 import { computeDiffAsync, parseDocxAsync } from './engine/diffService';
 import { generateSampleDocxPair, type SamplePresetMeta } from './engine/sampleDocuments';
 import type { CompareMode, DiffOptions, DiffResult, ParsedDocument } from './types/diff';
+import { isTauriDesktop, saveBinaryFile } from './utils/desktopBridge';
 import { useEmbeddedDocumentFonts } from './utils/embeddedFontLoader';
 
-function triggerBinaryDownload(buffer: ArrayBuffer, fileName: string) {
-  const blob = new Blob([buffer], {
-    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+async function saveDocxBinary(buffer: ArrayBuffer, fileName: string): Promise<boolean> {
+  const result = await saveBinaryFile({
+    bytes: new Uint8Array(buffer),
+    fileName,
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    filterName: 'Dokumen Word (.docx)',
+    extensions: ['docx'],
   });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = fileName;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return result.saved;
 }
 
 export default function App() {
@@ -45,6 +44,7 @@ export default function App() {
   const [recalculating, setRecalculating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [changelogModalOpen, setChangelogModalOpen] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const compareSeqRef = useRef(0);
@@ -163,9 +163,24 @@ export default function App() {
 
   const handleDownloadSamplePair = useCallback((presetId: SamplePresetMeta['id']) => {
     const { meta, oldBuffer, newBuffer } = generateSampleDocxPair(presetId);
-    triggerBinaryDownload(oldBuffer, meta.originalName);
+    if (isTauriDesktop()) {
+      void (async () => {
+        try {
+          const savedA = await saveDocxBinary(oldBuffer, meta.originalName);
+          if (savedA) {
+            await saveDocxBinary(newBuffer, meta.revisedName);
+          }
+        } catch (err) {
+          setErrorMessage(
+            err instanceof Error ? err.message : 'Gagal menyimpan contoh berkas DOCX.',
+          );
+        }
+      })();
+      return;
+    }
+    void saveDocxBinary(oldBuffer, meta.originalName);
     setTimeout(() => {
-      triggerBinaryDownload(newBuffer, meta.revisedName);
+      void saveDocxBinary(newBuffer, meta.revisedName);
     }, 250);
   }, []);
 
@@ -221,6 +236,7 @@ export default function App() {
         docBName={docB?.fileName}
         onReset={handleReset}
         onOpenPdfModal={() => setPdfModalOpen(true)}
+        onOpenChangelog={() => setChangelogModalOpen(true)}
         onLoadQuickSample={() => void handleLoadPreset('pks')}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
         mobileSidebarOpen={mobileSidebarOpen}
@@ -266,8 +282,14 @@ export default function App() {
           onStartCompare={handleStartCompare}
           onLoadPreset={(id) => void handleLoadPreset(id)}
           onDownloadSamplePair={handleDownloadSamplePair}
+          onOpenChangelog={() => setChangelogModalOpen(true)}
         />
       )}
+
+      <ChangelogModal
+        open={changelogModalOpen}
+        onClose={() => setChangelogModalOpen(false)}
+      />
 
       <OfflineIndicator />
     </div>

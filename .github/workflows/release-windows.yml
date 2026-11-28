@@ -2,13 +2,16 @@ name: Release DocDiff Windows Portable (Tauri)
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*.*.*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Versi rilis SemVer (contoh: 1.0.0 tanpa awalan v)'
-        required: true
+        description: 'Versi rilis SemVer (kosongkan untuk naik versi otomatis)'
+        required: false
+        default: ''
         type: string
       prerelease:
         description: 'Tandai sebagai pre-release'
@@ -32,13 +35,66 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve release version and tag
+      - name: Check whether push contains releasable code changes
         shell: pwsh
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_type }}" -eq "branch") {
+            $headSubject = (git log -1 --pretty=%s).Trim()
+            if ($headSubject -match '\[skip ci\]|\[ci skip\]|^chore\((release|changelog)\):') {
+              Write-Host "Commit otomatis terdeteksi ('$headSubject') — melewati rilis."
+              "SHOULD_RELEASE=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+              exit 0
+            }
+
+            $beforeSha = "${{ github.event.before }}"
+            $changedFiles = @()
+            if ($beforeSha -and $beforeSha -notmatch '^0+$') {
+              git cat-file -e "$beforeSha^{commit}" 2>$null
+              if ($LASTEXITCODE -eq 0) {
+                $changedFiles = @(git diff --name-only "$beforeSha..${{ github.sha }}")
+              }
+            }
+            if ($changedFiles.Count -eq 0) {
+              $changedFiles = @(git diff-tree --no-commit-id --name-only -r HEAD)
+            }
+
+            $nonCodePattern = '^(CHANGELOG\.md|.*\.md|docs/.*|\.gitignore|\.prettierignore|LICENSE)$'
+            $codeFiles = @($changedFiles | Where-Object { $_ -and ($_ -notmatch $nonCodePattern) })
+
+            if ($changedFiles.Count -gt 0 -and $codeFiles.Count -eq 0) {
+              Write-Host "Hanya berkas non-kode yang berubah ($($changedFiles -join ', ')) — rilis otomatis dilewati."
+              "SHOULD_RELEASE=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+              exit 0
+            }
+            Write-Host "Terdeteksi $($codeFiles.Count) berkas kode berubah — melanjutkan proses rilis otomatis."
+          }
+
+          "SHOULD_RELEASE=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Setup Node.js
+        if: env.SHOULD_RELEASE == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve release version and tag
+        if: env.SHOULD_RELEASE == 'true'
+        shell: pwsh
+        run: |
+          $raw = ""
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_type }}" -eq "tag") {
+            $raw = "${{ github.ref_name }}".Trim()
+          } elseif ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.version }}".Trim() -ne "") {
             $raw = "${{ inputs.version }}".Trim()
           } else {
-            $raw = "${{ github.ref_name }}".Trim()
+            $plan = (node scripts/next-version.mjs --json) | ConvertFrom-Json
+            Write-Host "Auto-SemVer plan: base=$($plan.baseVersion) bump=$($plan.bump) next=$($plan.nextVersion) commits=$($plan.eligibleCount)"
+            if ($plan.bump -eq "none") {
+              Write-Host "Tidak ada commit baru yang memenuhi syarat rilis — melewati rilis."
+              "SHOULD_RELEASE=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+              exit 0
+            }
+            $raw = $plan.nextVersion
           }
 
           $clean = $raw -replace '^[vV]', ''
@@ -60,20 +116,18 @@ jobs:
           "IS_PRERELEASE=$isPrerelease" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Resolved release: version=$clean tag=$tag prerelease=$isPrerelease"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
       - name: Setup Rust stable toolchain
+        if: env.SHOULD_RELEASE == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust build artifacts
+        if: env.SHOULD_RELEASE == 'true'
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
 
       - name: Install frontend dependencies
+        if: env.SHOULD_RELEASE == 'true'
         shell: pwsh
         run: |
           if (Test-Path package-lock.json) {
@@ -83,23 +137,29 @@ jobs:
           }
 
       - name: Synchronize release version
+        if: env.SHOULD_RELEASE == 'true'
         run: node scripts/sync-version.mjs ${{ env.RELEASE_VERSION }}
 
       - name: Update CHANGELOG.md from git history
+        if: env.SHOULD_RELEASE == 'true'
         run: node scripts/generate-changelog.js --version ${{ env.RELEASE_VERSION }}
 
       - name: Lint and run unit tests
+        if: env.SHOULD_RELEASE == 'true'
         run: |
           npm run lint
           npm test
 
       - name: Generate Windows multi-resolution icons
+        if: env.SHOULD_RELEASE == 'true'
         run: npx --yes @tauri-apps/cli@^2 icon public/pwa-512x512.png
 
       - name: Build Tauri v2 standalone Windows binary
+        if: env.SHOULD_RELEASE == 'true'
         run: npx --yes @tauri-apps/cli@^2 build --no-bundle
 
       - name: Package Windows Portable ZIP and SHA-256 checksum
+        if: env.SHOULD_RELEASE == 'true'
         shell: pwsh
         run: |
           $exePath = "src-tauri/target/release/docdiff.exe"
@@ -125,21 +185,39 @@ jobs:
           "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Packaged $zipPath (SHA256: $hash)"
 
-      - name: Commit CHANGELOG.md and create git tag for manual dispatch
-        if: github.event_name == 'workflow_dispatch'
+      - name: Upload Windows Portable Artifact
+        if: env.SHOULD_RELEASE == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DocDiff-${{ env.RELEASE_TAG }}-windows-x64-portable
+          path: portable-stage/
+          retention-days: 30
+          compression-level: 9
+          if-no-files-found: error
+
+      - name: Commit version bump, CHANGELOG.md, and push git tag
+        if: env.SHOULD_RELEASE == 'true' && github.ref_type == 'branch'
         shell: pwsh
         run: |
           $tag = "${{ env.RELEASE_TAG }}"
+          $branch = "${{ github.ref_name }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git diff --quiet CHANGELOG.md
-          if ($LASTEXITCODE -ne 0 -and "${{ github.ref_type }}" -eq "branch") {
-            git add CHANGELOG.md
-            git commit -m "chore(changelog): update CHANGELOG.md for $tag [skip ci]"
-            git push origin HEAD
+          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml CHANGELOG.md
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "chore(release): $tag [skip ci]"
+            git push origin "HEAD:$branch"
             if ($LASTEXITCODE -ne 0) {
-              Write-Host "Lewati push commit CHANGELOG.md (branch mungkin diproteksi)."
+              Write-Host "Push awal ditolak, mencoba rebase terhadap origin/$branch..."
+              git pull --rebase origin $branch
+              if ($LASTEXITCODE -eq 0) {
+                git push origin "HEAD:$branch"
+              }
+              if ($LASTEXITCODE -ne 0) {
+                Write-Host "Lewati push commit rilis ke branch $branch (branch mungkin diproteksi)."
+              }
             }
           }
 
@@ -152,6 +230,7 @@ jobs:
           }
 
       - name: Prepare combined release notes (CHANGELOG.md + guidance)
+        if: env.SHOULD_RELEASE == 'true'
         shell: pwsh
         run: |
           $changelog = node scripts/sync-version.mjs --extract-changelog ${{ env.RELEASE_VERSION }}
@@ -170,6 +249,7 @@ jobs:
           $lines -join "`n" | Out-File -FilePath "release-body.md" -Encoding utf8
 
       - name: Publish GitHub Release
+        if: env.SHOULD_RELEASE == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}

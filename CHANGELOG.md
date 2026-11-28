@@ -11,8 +11,20 @@ Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format 
 - Workflow GitHub Actions untuk rilis Windows otomatis via tag versi (`vX.Y.Z`) maupun pemicu manual (*Run workflow*) lengkap dengan checksum `SHA256SUMS.txt` dan gabungan release notes.
 - Opsi **Abaikan soft-hyphen** agar pemenggalan kata tak terlihat (`U+00AD`) tidak mengganggu perbandingan maupun tampilan teks.
 - Dukungan tampilan font dokumen asli dan ekstraksi embedded font `.odttf` (termasuk font notasi kustom seperti *Parnumation*, run teks campuran, dan gaya per sel tabel) pada mode **Teks, Gaya & Gambar**.
+- **ci**: Automate CHANGELOG.md generation. (`b6b3de4`)
+- Persist scroll position across view changes. (`96ef1de`)
+- Add Tauri desktop support and environment parity. (`795e68d`)
+- Support embedded fonts and improve soft hyphen handling. (`eb07393`)
+- Add ignoreSoftHyphen option for comparison. (`1e7adde`)
+- Initialize DocDiff application structure. (`4af6dbf`)
 
 ### Diperbaiki
 - Indikator loading paralel pada kartu unggah **Dokumen Asli (A)** dan **Dokumen Revisi (B)** kini bekerja independen saat kedua dokumen diunggah bersamaan.
 - Pemuatan embedded font menggunakan CSS `@font-face` berbasis Blob URL dengan prioritas font lokal perangkat agar font bawaan sistem tidak tertimpa subset `.odttf`.
 - Konfigurasi deployment GitHub Pages untuk subpath repositori dan aset PWA.
+
+### Diubah
+- Track loading states per-component. (`531535f`)
+- Upgrade esbuild to v0.28.0. (`1ef6f33`)
+- Add support for GitHub Pages deployment. (`bfc293e`)
+- Initial commit. (`9fc0363`)

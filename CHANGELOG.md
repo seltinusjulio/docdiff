@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-04
+
+### Ditambahkan
+- Improve no-changes state and refine diff engine. (`6ea2102`)
+
 ## [0.3.0] - 2026-11-28
 
 ### Ditambahkan

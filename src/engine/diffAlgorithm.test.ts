@@ -263,3 +263,90 @@ test('text mode ignores style-only diffs and standalone images, while full mode 
   assert.equal(fullRes.rows[1].type, 'modify');
   assert.ok(fullRes.rows[1].styleChanges?.some((n) => n.includes('Gambar diperbarui')));
 });
+
+test('full mode detects inline partial-word style changes, named style changes, strike/highlight, and table cell style changes without false positives on split runs', async () => {
+  const { extractBlocksFromDocumentXml, parseStylesFontContext } = await import('./docxParser');
+
+  const stylesXml = `
+    <w:styles>
+      <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
+      <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+      <w:style w:type="paragraph" w:styleId="Heading1">
+        <w:name w:val="Heading 1"/>
+        <w:rPr><w:b/><w:sz w:val="32"/></w:rPr>
+      </w:style>
+    </w:styles>
+  `;
+  const ctx = parseStylesFontContext(stylesXml);
+
+  const xmlA = `
+    <w:document><w:body>
+      <w:p><w:r><w:t>Perjanjian ini berlaku efektif untuk seluruh pihak terkait.</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Ringkasan Eksekutif</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Catatan revisi lama.</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Kalimat identik </w:t></w:r><w:r><w:t>yang terpecah run.</w:t></w:r></w:p>
+      <w:tbl><w:tr>
+        <w:tc><w:p><w:r><w:t>Komponen</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>Rp 10.000.000</w:t></w:r></w:p></w:tc>
+      </w:tr></w:tbl>
+    </w:body></w:document>
+  `;
+
+  const xmlB = `
+    <w:document><w:body>
+      <w:p>
+        <w:r><w:t>Perjanjian ini berlaku efektif untuk </w:t></w:r>
+        <w:r><w:rPr><w:b/><w:color w:val="DC2626"/><w:highlight w:val="yellow"/></w:rPr><w:t>seluruh</w:t></w:r>
+        <w:r><w:t> pihak terkait.</w:t></w:r>
+      </w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Ringkasan Eksekutif</w:t></w:r></w:p>
+      <w:p><w:r><w:rPr><w:strike/><w:highlight w:val="cyan"/></w:rPr><w:t>Catatan revisi lama.</w:t></w:r></w:p>
+      <w:p><w:r><w:t>Kalimat identik yang terpecah run.</w:t></w:r></w:p>
+      <w:tbl><w:tr>
+        <w:tc><w:p><w:r><w:rPr><w:b/><w:color w:val="1D4ED8"/></w:rPr><w:t>Komponen</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>Rp 10.000.000</w:t></w:r></w:p></w:tc>
+      </w:tr></w:tbl>
+    </w:body></w:document>
+  `;
+
+  const blocksA = extractBlocksFromDocumentXml(xmlA, new Map(), undefined, ctx);
+  const blocksB = extractBlocksFromDocumentXml(xmlB, new Map(), undefined, ctx);
+
+  const res = computeDocumentDiff(blocksA, blocksB, {
+    mode: 'full',
+    ignoreWhitespace: false,
+    ignoreCase: false,
+    ignoreSoftHyphen: false,
+  });
+
+  assert.equal(res.stats.equalCount, 1, 'Split identical-style runs must remain equal');
+  assert.equal(res.stats.styleOnlyCount, 4, 'All 4 style-only blocks must be detected');
+  assert.equal(res.stats.totalChanges, 4);
+
+  // 1. Inline single-word style change
+  assert.equal(res.rows[0].type, 'modify');
+  assert.equal(res.rows[0].isStyleOnlyChange, true);
+  assert.ok(res.rows[0].styleChanges?.some((n) => n.includes('Tebal pada sebagian teks')));
+  assert.ok(res.rows[0].styleChanges?.some((n) => n.includes('Warna pada sebagian teks')));
+  assert.ok(res.rows[0].styleChanges?.some((n) => n.includes('Sorotan pada sebagian teks')));
+
+  // 2. Named Word style change (Normal -> Heading 1)
+  assert.equal(res.rows[1].type, 'modify');
+  assert.equal(res.rows[1].isStyleOnlyChange, true);
+  assert.ok(res.rows[1].styleChanges?.some((n) => n.includes('Gaya paragraf Normal → Heading 1')));
+
+  // 3. Paragraph-level strike + highlight change
+  assert.equal(res.rows[2].type, 'modify');
+  assert.equal(res.rows[2].isStyleOnlyChange, true);
+  assert.ok(res.rows[2].styleChanges?.some((n) => n.includes('Coret ditambahkan')));
+  assert.ok(res.rows[2].styleChanges?.some((n) => n.includes('Sorotan Tanpa sorotan → Sian')));
+
+  // 4. Split identical runs must produce zero false positives
+  assert.equal(res.rows[3].type, 'equal');
+
+  // 5. Table cell style-only change
+  assert.equal(res.rows[4].type, 'modify');
+  assert.equal(res.rows[4].isStyleOnlyChange, true);
+  assert.ok(res.rows[4].styleChanges?.some((n) => n.includes('Format 1 sel tabel berubah')));
+});
+

@@ -1,10 +1,12 @@
 import type {
+  BlockKind,
   BlockStyle,
   DiffOptions,
   DiffResult,
   DiffRow,
   DiffStats,
   DocBlock,
+  DocRun,
   WordSpan,
 } from '../types/diff';
 
@@ -54,37 +56,278 @@ const ALIGN_LABELS: Record<NonNullable<BlockStyle['align']>, string> = {
   justify: 'Rata Kanan-Kiri',
 };
 
+const KIND_LABELS: Record<BlockKind, string> = {
+  heading1: 'Judul 1',
+  heading2: 'Judul 2',
+  heading3: 'Judul 3',
+  paragraph: 'Paragraf',
+  list: 'Daftar',
+  table: 'Tabel',
+  image: 'Gambar',
+};
+
+const HIGHLIGHT_LABELS: Record<string, string> = {
+  yellow: 'Kuning',
+  green: 'Hijau',
+  cyan: 'Sian',
+  magenta: 'Magenta',
+  blue: 'Biru',
+  red: 'Merah',
+  darkblue: 'Biru Tua',
+  darkcyan: 'Sian Tua',
+  darkgreen: 'Hijau Tua',
+  darkmagenta: 'Magenta Tua',
+  darkred: 'Merah Tua',
+  darkyellow: 'Kuning Tua',
+  darkgray: 'Abu Tua',
+  lightgray: 'Abu Muda',
+  black: 'Hitam',
+};
+
+function formatHighlightLabel(highlight?: string): string {
+  if (!highlight) return 'Tanpa sorotan';
+  return HIGHLIGHT_LABELS[highlight.toLowerCase()] ?? highlight;
+}
+
 function formatByteSize(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+type RunStyleProp =
+  | 'bold'
+  | 'italic'
+  | 'underline'
+  | 'strike'
+  | 'fontSizePt'
+  | 'color'
+  | 'highlight'
+  | 'fontFamily';
+
+const INLINE_RUN_CHANGE_LABELS: Record<RunStyleProp, string> = {
+  bold: 'Tebal pada sebagian teks diubah',
+  italic: 'Miring pada sebagian teks diubah',
+  underline: 'Garis bawah pada sebagian teks diubah',
+  strike: 'Coret pada sebagian teks diubah',
+  fontSizePt: 'Ukuran font pada sebagian teks diubah',
+  color: 'Warna pada sebagian teks diubah',
+  highlight: 'Sorotan pada sebagian teks diubah',
+  fontFamily: 'Jenis font pada sebagian teks diubah',
+};
+
+function stripNonVisibleForAlignment(text: string): string {
+  return stripSoftHyphens(text).replace(/\s+/g, '');
+}
+
+function toStyleSegments(runs: DocRun[] | undefined, block: DocBlock) {
+  const source: DocRun[] =
+    runs && runs.length > 0 ? runs : [{ text: block.text, style: block.style }];
+  const segs: Array<{ len: number; style: BlockStyle }> = [];
+  let totalLen = 0;
+  for (const r of source) {
+    const len = stripNonVisibleForAlignment(r.text).length;
+    if (len > 0) {
+      segs.push({ len, style: r.style ?? {} });
+      totalLen += len;
+    }
+  }
+  return { segs, totalLen };
+}
+
 /**
- * Compares formatting properties and embedded image binaries between two aligned blocks.
- * Returns concise Indonesian change labels (empty if identical).
+ * Character-aligned two-pointer comparison over non-whitespace run segments in O(N).
+ * Detects inline formatting differences affecting <50% of a paragraph (e.g., 1 bold/colored word)
+ * while producing zero false positives when Word splits identical-style runs.
+ */
+function describeInlineRunStyleChanges(
+  oldBlock: DocBlock,
+  newBlock: DocBlock,
+  alreadyReported: Set<RunStyleProp>,
+): string[] {
+  if (!oldBlock.runs && !newBlock.runs) return [];
+  if (oldBlock.kind === 'table' || newBlock.kind === 'table') return [];
+  if (oldBlock.kind === 'image' || newBlock.kind === 'image') return [];
+
+  const a = toStyleSegments(oldBlock.runs, oldBlock);
+  const b = toStyleSegments(newBlock.runs, newBlock);
+  if (a.totalLen === 0 || a.totalLen !== b.totalLen) return [];
+
+  const diffs = new Set<RunStyleProp>();
+  let i = 0;
+  let j = 0;
+  let offA = 0;
+  let offB = 0;
+
+  while (i < a.segs.length && j < b.segs.length) {
+    const remA = a.segs[i].len - offA;
+    const remB = b.segs[j].len - offB;
+    const step = Math.min(remA, remB);
+
+    const sa = a.segs[i].style;
+    const sb = b.segs[j].style;
+
+    if (!alreadyReported.has('bold') && Boolean(sa.bold) !== Boolean(sb.bold)) {
+      diffs.add('bold');
+    }
+    if (!alreadyReported.has('italic') && Boolean(sa.italic) !== Boolean(sb.italic)) {
+      diffs.add('italic');
+    }
+    if (!alreadyReported.has('underline') && Boolean(sa.underline) !== Boolean(sb.underline)) {
+      diffs.add('underline');
+    }
+    if (!alreadyReported.has('strike') && Boolean(sa.strike) !== Boolean(sb.strike)) {
+      diffs.add('strike');
+    }
+    if (!alreadyReported.has('fontSizePt') && (sa.fontSizePt ?? null) !== (sb.fontSizePt ?? null)) {
+      diffs.add('fontSizePt');
+    }
+    if (!alreadyReported.has('color') && (sa.color ?? null) !== (sb.color ?? null)) {
+      diffs.add('color');
+    }
+    if (!alreadyReported.has('highlight') && (sa.highlight ?? null) !== (sb.highlight ?? null)) {
+      diffs.add('highlight');
+    }
+    if (!alreadyReported.has('fontFamily') && (sa.fontFamily ?? null) !== (sb.fontFamily ?? null)) {
+      diffs.add('fontFamily');
+    }
+
+    offA += step;
+    offB += step;
+    if (offA >= a.segs[i].len) {
+      i++;
+      offA = 0;
+    }
+    if (offB >= b.segs[j].len) {
+      j++;
+      offB = 0;
+    }
+  }
+
+  const out: string[] = [];
+  for (const prop of diffs) {
+    out.push(INLINE_RUN_CHANGE_LABELS[prop]);
+  }
+  return out;
+}
+
+function describeTableCellStyleChanges(oldBlock: DocBlock, newBlock: DocBlock): string | null {
+  if (oldBlock.kind !== 'table' || newBlock.kind !== 'table') return null;
+  if (!oldBlock.tableCellStyles && !newBlock.tableCellStyles) return null;
+
+  const oldRows = oldBlock.tableCellStyles ?? [];
+  const newRows = newBlock.tableCellStyles ?? [];
+  const rowCount = Math.max(oldRows.length, newRows.length);
+
+  let changedCells = 0;
+  const changedProps = new Set<string>();
+
+  for (let r = 0; r < rowCount; r++) {
+    const oldRow = oldRows[r] ?? [];
+    const newRow = newRows[r] ?? [];
+    const colCount = Math.max(oldRow.length, newRow.length);
+
+    for (let c = 0; c < colCount; c++) {
+      const a = oldRow[c] ?? {};
+      const b = newRow[c] ?? {};
+      let cellChanged = false;
+
+      if (Boolean(a.bold) !== Boolean(b.bold)) {
+        changedProps.add('Tebal');
+        cellChanged = true;
+      }
+      if (Boolean(a.italic) !== Boolean(b.italic)) {
+        changedProps.add('Miring');
+        cellChanged = true;
+      }
+      if (Boolean(a.underline) !== Boolean(b.underline)) {
+        changedProps.add('Garis bawah');
+        cellChanged = true;
+      }
+      if (Boolean(a.strike) !== Boolean(b.strike)) {
+        changedProps.add('Coret');
+        cellChanged = true;
+      }
+      if ((a.fontSizePt ?? null) !== (b.fontSizePt ?? null)) {
+        changedProps.add('Ukuran');
+        cellChanged = true;
+      }
+      if ((a.color ?? null) !== (b.color ?? null)) {
+        changedProps.add('Warna');
+        cellChanged = true;
+      }
+      if ((a.highlight ?? null) !== (b.highlight ?? null)) {
+        changedProps.add('Sorotan');
+        cellChanged = true;
+      }
+      if ((a.align ?? null) !== (b.align ?? null)) {
+        changedProps.add('Perataan');
+        cellChanged = true;
+      }
+      if ((a.fontFamily ?? null) !== (b.fontFamily ?? null)) {
+        changedProps.add('Font');
+        cellChanged = true;
+      }
+      if ((a.styleName ?? null) !== (b.styleName ?? null)) {
+        changedProps.add('Gaya');
+        cellChanged = true;
+      }
+
+      if (cellChanged) changedCells++;
+    }
+  }
+
+  if (changedCells === 0) return null;
+  return `Format ${changedCells} sel tabel berubah (${Array.from(changedProps).join(', ')})`;
+}
+
+/**
+ * Compares formatting properties, inline runs, table cell styles, and embedded image binaries
+ * between two aligned blocks. Returns concise Indonesian change labels (empty if identical).
  */
 export function describeStyleAndMediaChanges(oldBlock: DocBlock, newBlock: DocBlock): string[] {
   const notes: string[] = [];
   const a = oldBlock.style ?? {};
   const b = newBlock.style ?? {};
+  const reported = new Set<RunStyleProp>();
+
+  const styleNameA = a.styleName ?? null;
+  const styleNameB = b.styleName ?? null;
+  if (styleNameA !== styleNameB) {
+    notes.push(`Gaya paragraf ${styleNameA ?? 'Normal'} → ${styleNameB ?? 'Normal'}`);
+  } else if (oldBlock.kind !== newBlock.kind) {
+    notes.push(`Struktur ${KIND_LABELS[oldBlock.kind]} → ${KIND_LABELS[newBlock.kind]}`);
+  }
 
   if (Boolean(a.bold) !== Boolean(b.bold)) {
     notes.push(b.bold ? 'Tebal ditambahkan' : 'Tebal dihapus');
+    reported.add('bold');
   }
   if (Boolean(a.italic) !== Boolean(b.italic)) {
     notes.push(b.italic ? 'Miring ditambahkan' : 'Miring dihapus');
+    reported.add('italic');
   }
   if (Boolean(a.underline) !== Boolean(b.underline)) {
     notes.push(b.underline ? 'Garis bawah ditambahkan' : 'Garis bawah dihapus');
+    reported.add('underline');
+  }
+  if (Boolean(a.strike) !== Boolean(b.strike)) {
+    notes.push(b.strike ? 'Coret ditambahkan' : 'Coret dihapus');
+    reported.add('strike');
   }
   if ((a.fontSizePt ?? null) !== (b.fontSizePt ?? null)) {
     const from = a.fontSizePt ? `${a.fontSizePt}pt` : 'Standar';
     const to = b.fontSizePt ? `${b.fontSizePt}pt` : 'Standar';
     notes.push(`Ukuran ${from} → ${to}`);
+    reported.add('fontSizePt');
   }
   if ((a.color ?? null) !== (b.color ?? null)) {
     const from = a.color ?? 'Standar';
     const to = b.color ?? 'Standar';
     notes.push(`Warna ${from} → ${to}`);
+    reported.add('color');
+  }
+  if ((a.highlight ?? null) !== (b.highlight ?? null)) {
+    notes.push(`Sorotan ${formatHighlightLabel(a.highlight)} → ${formatHighlightLabel(b.highlight)}`);
+    reported.add('highlight');
   }
   if ((a.align ?? null) !== (b.align ?? null)) {
     const from = a.align ? ALIGN_LABELS[a.align] : 'Kiri';
@@ -95,6 +338,17 @@ export function describeStyleAndMediaChanges(oldBlock: DocBlock, newBlock: DocBl
     const from = a.fontFamily ?? 'Standar';
     const to = b.fontFamily ?? 'Standar';
     notes.push(`Font ${from} → ${to}`);
+    reported.add('fontFamily');
+  }
+
+  const inlineRunNotes = describeInlineRunStyleChanges(oldBlock, newBlock, reported);
+  for (const note of inlineRunNotes) {
+    notes.push(note);
+  }
+
+  const tableCellNote = describeTableCellStyleChanges(oldBlock, newBlock);
+  if (tableCellNote) {
+    notes.push(tableCellNote);
   }
 
   if (oldBlock.image || newBlock.image) {

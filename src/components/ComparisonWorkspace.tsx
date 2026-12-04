@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   AlertCircle,
   ArrowLeftRight,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Link2,
@@ -530,6 +531,43 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
           </div>
         )}
 
+        {/* Explicit No-Changes Banner when documents are identical and rows are visible */}
+        {diff.stats.totalChanges === 0 && visibleRows.length > 0 && !recalculating && (
+          <div
+            role="status"
+            data-testid="no-changes-banner"
+            className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs ${
+              options.mode === 'text'
+                ? 'border-amber-200 bg-amber-50/90 text-amber-900'
+                : 'border-emerald-200 bg-emerald-50/90 text-emerald-900'
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <CheckCircle2
+                className={`h-4 w-4 shrink-0 ${
+                  options.mode === 'text' ? 'text-amber-700' : 'text-emerald-700'
+                }`}
+                aria-hidden="true"
+              />
+              <p className="min-w-0">
+                <strong>Tidak ada perubahan yang terdeteksi.</strong>{' '}
+                {options.mode === 'text'
+                  ? 'Isi teks kedua dokumen identik; mode Teks Saja mengabaikan perubahan gaya/format dan gambar.'
+                  : 'Kedua dokumen identik (teks, gaya/format, dan gambar 100% sama).'}
+              </p>
+            </div>
+            {options.mode === 'text' && (
+              <button
+                type="button"
+                onClick={() => onChangeOptions({ ...options, mode: 'full' })}
+                className="shrink-0 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap"
+              >
+                Aktifkan Gaya &amp; Gambar
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Filter / Search Status Strip */}
         {(filter !== 'all' || trimmedQuery !== '' || recalculating) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-4 py-1.5 text-xs text-slate-600">
@@ -590,6 +628,13 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
           activeRowId={activeRowId}
           activeSearchRowId={activeSearchRowId}
           searchQuery={trimmedQuery}
+          hasNoChanges={diff.stats.totalChanges === 0}
+          totalDocRows={diff.rows.length}
+          onEnableFullMode={
+            options.mode === 'text'
+              ? () => onChangeOptions({ ...options, mode: 'full' })
+              : undefined
+          }
           onSelectRow={handleRowSelect}
           onResetFilters={handleResetFilters}
         />

@@ -239,8 +239,25 @@ export const ChangeSidebar: React.FC<ChangeSidebarProps> = ({
         </div>
 
         {changedRows.length === 0 ? (
-          <div className="p-4 text-xs text-slate-500">
-            Kedua dokumen identik pada mode perbandingan ini.
+          <div className="space-y-2.5 p-4 text-xs text-slate-600">
+            <p className="font-medium text-slate-900">Tidak ada perubahan yang terdeteksi.</p>
+            <p>
+              {options.mode === 'text'
+                ? 'Teks kedua dokumen identik. Mode Teks Saja tidak memeriksa perubahan gaya/format atau gambar.'
+                : 'Kedua dokumen identik (teks, gaya/format, dan gambar sama).'}
+            </p>
+            {options.mode === 'text' && (
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeOptions({ ...options, mode: 'full' });
+                  onCloseMobile();
+                }}
+                className="w-full rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100"
+              >
+                Periksa Gaya &amp; Gambar
+              </button>
+            )}
           </div>
         ) : (
           <div className="diff-scroll flex-1 overflow-y-auto divide-y divide-slate-100">

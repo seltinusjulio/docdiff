@@ -13,10 +13,13 @@ export interface BlockStyle {
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
+  strike?: boolean;
   color?: string;
+  highlight?: string;
   fontSizePt?: number;
   align?: 'left' | 'center' | 'right' | 'justify';
   fontFamily?: string;
+  styleName?: string;
 }
 
 export interface DocImage {

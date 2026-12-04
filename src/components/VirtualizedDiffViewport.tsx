@@ -8,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { CheckCircle2 } from 'lucide-react';
 import type {
   BlockStyle,
   CompareMode,
@@ -55,6 +56,9 @@ interface VirtualizedDiffViewportProps {
   activeRowId: number | null;
   activeSearchRowId?: number | null;
   searchQuery: string;
+  hasNoChanges?: boolean;
+  totalDocRows?: number;
+  onEnableFullMode?: () => void;
   onSelectRow: (row: DiffRow) => void;
   onResetFilters: () => void;
 }
@@ -205,15 +209,23 @@ const BlockTable: React.FC<{
   </div>
 );
 
+function blockAlignClasses(style: BlockStyle | undefined, enabled: boolean): string {
+  if (!enabled || !style) return '';
+  if (style.align === 'center') return 'text-center';
+  if (style.align === 'right') return 'text-right';
+  if (style.align === 'justify') return 'text-justify';
+  return '';
+}
+
 function blockStyleClasses(style: BlockStyle | undefined, enabled: boolean): string {
   if (!enabled || !style) return '';
   const parts: string[] = [];
   if (style.bold) parts.push('font-semibold');
   if (style.italic) parts.push('italic');
   if (style.underline) parts.push('underline decoration-slate-400 underline-offset-2');
-  if (style.align === 'center') parts.push('text-center');
-  else if (style.align === 'right') parts.push('text-right');
-  else if (style.align === 'justify') parts.push('text-justify');
+  if (style.strike) parts.push('line-through');
+  const alignCls = blockAlignClasses(style, enabled);
+  if (alignCls) parts.push(alignCls);
   return parts.join(' ');
 }
 
@@ -409,18 +421,26 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
                 </p>
               ) : (
                 <p
-                  className={`${styleCls} ${
+                  className={`${
+                    showStyleVisuals && block.runs
+                      ? blockAlignClasses(block.style, showStyleVisuals)
+                      : styleCls
+                  } ${
                     isLeft && row.type === 'delete'
                       ? 'text-rose-950'
                       : !isLeft && row.type === 'insert'
                         ? 'text-emerald-950'
                         : ''
                   }`}
-                  style={buildBlockInlineStyle(
-                    block.style,
-                    showStyleVisuals,
-                    row.type !== 'delete' && row.type !== 'insert',
-                  )}
+                  style={
+                    showStyleVisuals && block.runs
+                      ? undefined
+                      : buildBlockInlineStyle(
+                          block.style,
+                          showStyleVisuals,
+                          row.type !== 'delete' && row.type !== 'insert',
+                        )
+                  }
                 >
                   {block.kind === 'list' && (
                     <span className="mr-1.5 text-slate-400" aria-hidden="true">
@@ -606,12 +626,20 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                 </p>
               ) : (
                 <p
-                  className={blockStyleClasses(primaryBlock?.style, showStyleVisuals)}
-                  style={buildBlockInlineStyle(
-                    primaryBlock?.style,
-                    showStyleVisuals,
-                    row.type !== 'delete' && row.type !== 'insert',
-                  )}
+                  className={
+                    showStyleVisuals && primaryBlock?.runs
+                      ? blockAlignClasses(primaryBlock.style, showStyleVisuals)
+                      : blockStyleClasses(primaryBlock?.style, showStyleVisuals)
+                  }
+                  style={
+                    showStyleVisuals && primaryBlock?.runs
+                      ? undefined
+                      : buildBlockInlineStyle(
+                          primaryBlock?.style,
+                          showStyleVisuals,
+                          row.type !== 'delete' && row.type !== 'insert',
+                        )
+                  }
                 >
                   {primaryBlock?.kind === 'list' && (
                     <span className="mr-1.5 text-slate-400" aria-hidden="true">
@@ -696,12 +724,20 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                 </p>
               ) : (
                 <p
-                  className={blockStyleClasses(row.oldBlock.style, showStyleVisuals)}
-                  style={buildBlockInlineStyle(
-                    row.oldBlock.style,
-                    showStyleVisuals,
-                    row.type !== 'delete',
-                  )}
+                  className={
+                    showStyleVisuals && row.oldBlock.runs
+                      ? blockAlignClasses(row.oldBlock.style, showStyleVisuals)
+                      : blockStyleClasses(row.oldBlock.style, showStyleVisuals)
+                  }
+                  style={
+                    showStyleVisuals && row.oldBlock.runs
+                      ? undefined
+                      : buildBlockInlineStyle(
+                          row.oldBlock.style,
+                          showStyleVisuals,
+                          row.type !== 'delete',
+                        )
+                  }
                 >
                   {showStyleVisuals && row.oldBlock.runs
                     ? renderDocRuns(row.oldBlock.runs, searchQuery, row.type !== 'delete')
@@ -743,12 +779,20 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                 </p>
               ) : (
                 <p
-                  className={blockStyleClasses(row.newBlock.style, showStyleVisuals)}
-                  style={buildBlockInlineStyle(
-                    row.newBlock.style,
-                    showStyleVisuals,
-                    row.type !== 'insert',
-                  )}
+                  className={
+                    showStyleVisuals && row.newBlock.runs
+                      ? blockAlignClasses(row.newBlock.style, showStyleVisuals)
+                      : blockStyleClasses(row.newBlock.style, showStyleVisuals)
+                  }
+                  style={
+                    showStyleVisuals && row.newBlock.runs
+                      ? undefined
+                      : buildBlockInlineStyle(
+                          row.newBlock.style,
+                          showStyleVisuals,
+                          row.type !== 'insert',
+                        )
+                  }
                 >
                   {showStyleVisuals && row.newBlock.runs
                     ? renderDocRuns(row.newBlock.runs, searchQuery, row.type !== 'insert')
@@ -799,6 +843,9 @@ export const VirtualizedDiffViewport = forwardRef<
       activeRowId,
       activeSearchRowId = null,
       searchQuery,
+      hasNoChanges = false,
+      totalDocRows = 0,
+      onEnableFullMode,
       onSelectRow,
       onResetFilters,
     },
@@ -1158,6 +1205,49 @@ export const VirtualizedDiffViewport = forwardRef<
     );
 
     if (rows.length === 0) {
+      const showIdenticalEmptyState = hasNoChanges && !searchQuery.trim();
+      if (showIdenticalEmptyState) {
+        return (
+          <div
+            role="status"
+            data-testid="no-changes-empty-state"
+            className="flex flex-1 flex-col items-center justify-center bg-slate-50/50 p-10 text-center"
+          >
+            <div className="flex h-11 w-11 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 text-emerald-700">
+              <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <p className="mt-3 font-display text-base font-semibold text-slate-900">
+              Tidak ada perubahan yang terdeteksi
+            </p>
+            <p className="mt-1.5 max-w-md text-sm text-slate-600">
+              {compareMode === 'text'
+                ? 'Isi teks kedua dokumen identik. Mode Teks Saja tidak memeriksa perubahan gaya/format atau gambar.'
+                : 'Kedua dokumen memiliki isi teks, gaya/format, dan gambar yang identik (100% sama).'}
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {compareMode === 'text' && onEnableFullMode && (
+                <button
+                  type="button"
+                  onClick={onEnableFullMode}
+                  className="rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800"
+                >
+                  Periksa Gaya &amp; Gambar
+                </button>
+              )}
+              {totalDocRows > 0 && (
+                <button
+                  type="button"
+                  onClick={onResetFilters}
+                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50"
+                >
+                  Lihat Semua Bagian Dokumen
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
       return (
         <div className="flex flex-1 flex-col items-center justify-center bg-slate-50/50 p-10 text-center">
           <p className="font-display text-base font-semibold text-slate-900">

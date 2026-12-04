@@ -71,4 +71,12 @@ test('buildBlockInlineStyle applies fontFamily, fontSize, and optional color onl
   const withoutColor = buildBlockInlineStyle(style, true, false);
   assert.equal(withoutColor?.color, undefined);
   assert.ok(withoutColor?.fontFamily?.includes('"Georgia"'));
+
+  const highlighted = buildBlockInlineStyle({ highlight: 'yellow' }, true, true);
+  assert.equal(highlighted?.backgroundColor, '#fef08a');
+  const hexHighlight = buildBlockInlineStyle({ highlight: '#FFF2CC' }, true, true);
+  assert.equal(hexHighlight?.backgroundColor, '#FFF2CC');
+  const suppressedHighlight = buildBlockInlineStyle({ highlight: 'yellow' }, true, false);
+  assert.equal(suppressedHighlight?.backgroundColor, undefined);
 });
+

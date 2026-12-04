@@ -65,6 +65,32 @@ export function computeClampedFontSizePx(fontSizePt?: number): number | undefine
   return Math.min(26, Math.max(11, px));
 }
 
+const WORD_HIGHLIGHT_MAP: Record<string, string> = {
+  yellow: '#fef08a',
+  green: '#bbf7d0',
+  cyan: '#a5f3fc',
+  magenta: '#f5d0fe',
+  blue: '#bfdbfe',
+  red: '#fecaca',
+  darkblue: '#93c5fd',
+  darkcyan: '#67e8f9',
+  darkgreen: '#86efac',
+  darkmagenta: '#e879f9',
+  darkred: '#fca5a5',
+  darkyellow: '#fde047',
+  darkgray: '#cbd5e1',
+  lightgray: '#e2e8f0',
+  black: '#1e293b',
+};
+
+export function resolveHighlightCssColor(highlight?: string): string | undefined {
+  if (!highlight) return undefined;
+  const trimmed = highlight.trim();
+  if (!trimmed) return undefined;
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed;
+  return WORD_HIGHLIGHT_MAP[trimmed.toLowerCase()];
+}
+
 /**
  * Builds inline CSS properties for rendering document typography in "Gaya & Gambar" mode.
  */
@@ -85,6 +111,13 @@ export function buildBlockInlineStyle(
   }
   if (allowColor && style.color) {
     css.color = style.color;
+  }
+  if (allowColor && style.highlight) {
+    const bg = resolveHighlightCssColor(style.highlight);
+    if (bg) {
+      css.backgroundColor = bg;
+      css.borderRadius = '2px';
+    }
   }
   return Object.keys(css).length > 0 ? css : undefined;
 }

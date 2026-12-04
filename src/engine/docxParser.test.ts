@@ -394,3 +394,78 @@ test('default Normal paragraph style font takes precedence over docDefaults Cali
   assert.equal(blocks[0].style?.fontFamily, 'Times New Roman');
 });
 
+test('inherits bold, size, color, align, and styleName from styles.xml and respects w:val="0" / auto overrides', () => {
+  const stylesXml = `
+    <w:styles>
+      <w:docDefaults>
+        <w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>
+      </w:docDefaults>
+      <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+        <w:name w:val="Normal"/>
+      </w:style>
+      <w:style w:type="paragraph" w:styleId="Heading1">
+        <w:name w:val="Heading 1"/>
+        <w:basedOn w:val="Normal"/>
+        <w:pPr><w:jc w:val="center"/></w:pPr>
+        <w:rPr><w:b/><w:color w:val="2F5496"/><w:sz w:val="32"/></w:rPr>
+      </w:style>
+    </w:styles>
+  `;
+  const docXml = `
+    <w:document><w:body>
+      <w:p>
+        <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+        <w:r><w:t>Bab Satu</w:t></w:r>
+      </w:p>
+      <w:p>
+        <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+        <w:r><w:rPr><w:b w:val="0"/><w:color w:val="auto"/></w:rPr><w:t>Judul Tanpa Tebal</w:t></w:r>
+      </w:p>
+    </w:body></w:document>
+  `;
+
+  const ctx = parseStylesFontContext(stylesXml);
+  const blocks = extractBlocksFromDocumentXml(docXml, new Map(), undefined, ctx);
+
+  assert.equal(blocks[0].style?.styleName, 'Heading 1');
+  assert.equal(blocks[0].style?.bold, true);
+  assert.equal(blocks[0].style?.color, '#2F5496');
+  assert.equal(blocks[0].style?.fontSizePt, 16);
+  assert.equal(blocks[0].style?.align, 'center');
+
+  assert.equal(blocks[1].style?.styleName, 'Heading 1');
+  assert.equal(blocks[1].style?.bold, undefined);
+  assert.equal(blocks[1].style?.color, undefined);
+  assert.equal(blocks[1].style?.fontSizePt, 16);
+});
+
+test('extracts strike, highlight/shading, and preserves minority inline styled runs without polluting paragraph summary', () => {
+  const docXml = `
+    <w:document><w:body>
+      <w:p>
+        <w:r><w:t>Perjanjian ini berlaku efektif untuk </w:t></w:r>
+        <w:r><w:rPr><w:b/><w:color w:val="DC2626"/><w:highlight w:val="yellow"/></w:rPr><w:t>seluruh</w:t></w:r>
+        <w:r><w:t> pihak yang menandatangani dokumen.</w:t></w:r>
+      </w:p>
+      <w:p>
+        <w:r><w:rPr><w:strike/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/></w:rPr><w:t>Klausul dicoret</w:t></w:r>
+      </w:p>
+    </w:body></w:document>
+  `;
+
+  const blocks = extractBlocksFromDocumentXml(docXml);
+  assert.equal(blocks.length, 2);
+
+  // Minority styled word does not falsely mark the whole paragraph as bold/red/yellow
+  assert.equal(blocks[0].style?.bold, undefined);
+  assert.equal(blocks[0].style?.color, undefined);
+  assert.equal(blocks[0].style?.highlight, undefined);
+  assert.equal(blocks[0].runs?.length, 3);
+  assert.equal(blocks[0].runs?.[1].text, 'seluruh');
+  assert.equal(blocks[0].runs?.[1].style?.bold, true);
+  assert.equal(blocks[0].runs?.[1].style?.color, '#DC2626');
+  assert.equal(blocks[0].runs?.[1].style?.highlight, 'yellow');
+
+  assert.equal(blocks[1].style?.strike, true);
+  assert.equal(blocks[1].style?.highlight, '#FFF2CC');
+});

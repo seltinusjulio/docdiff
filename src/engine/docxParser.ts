@@ -146,10 +146,26 @@ export interface ThemeFonts {
   minor?: string;
 }
 
+interface StylePatch {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  color?: string | null;
+  highlight?: string | null;
+  fontSizePt?: number;
+  align?: BlockStyle['align'];
+  fontFamily?: string;
+}
+
 export interface DocFontContext {
   theme: ThemeFonts;
   defaultFontFamily?: string;
   styleFonts: Map<string, string>;
+  defaultParagraphStyleId?: string;
+  docDefaultStyle?: StylePatch;
+  stylePatches?: Map<string, StylePatch>;
+  styleNames?: Map<string, string>;
 }
 
 const EMPTY_FONT_CONTEXT: DocFontContext = {
@@ -160,8 +176,8 @@ const EMPTY_FONT_CONTEXT: DocFontContext = {
 function parseThemeFonts(themeXml: string): ThemeFonts {
   const majorBlock = /<a:majorFont\b[^>]*>([\s\S]*?)<\/a:majorFont>/i.exec(themeXml)?.[1] ?? '';
   const minorBlock = /<a:minorFont\b[^>]*>([\s\S]*?)<\/a:minorFont>/i.exec(themeXml)?.[1] ?? '';
-  const major = /<a:latin\b[^>]*\btypeface="([^"]+)"/i.exec(majorBlock)?.[1];
-  const minor = /<a:latin\b[^>]*\btypeface="([^"]+)"/i.exec(minorBlock)?.[1];
+  const major = /<a:latin\b[^>]*\btypeface=["']([^"']+)["']/i.exec(majorBlock)?.[1];
+  const minor = /<a:latin\b[^>]*\btypeface=["']([^"']+)["']/i.exec(minorBlock)?.[1];
   return {
     major: major ? decodeXmlEntities(major).trim() || undefined : undefined,
     minor: minor ? decodeXmlEntities(minor).trim() || undefined : undefined,
@@ -169,7 +185,7 @@ function parseThemeFonts(themeXml: string): ThemeFonts {
 }
 
 function extractFontFromRFonts(xmlFragment: string, theme: ThemeFonts): string | undefined {
-  const tagMatch = /<w:rFonts\b([^>]+)\/?>/i.exec(xmlFragment);
+  const tagMatch = /<w:rFonts(?=[\s/>])([^>]*)\/?>/i.exec(xmlFragment);
   if (!tagMatch) return undefined;
   const attrs = tagMatch[1];
 
@@ -194,15 +210,181 @@ function extractFontFromRFonts(xmlFragment: string, theme: ThemeFonts): string |
   return undefined;
 }
 
+function parseToggleProp(xml: string, tagName: string): boolean | undefined {
+  const match = new RegExp(`<w:${tagName}(?=[\\s/>])([^>]*)\\/?>`, 'i').exec(xml);
+  if (!match) return undefined;
+  const valMatch = /\bw:val=["']([^"']+)["']/i.exec(match[1]);
+  if (!valMatch) return true;
+  const val = valMatch[1].toLowerCase();
+  return !(val === '0' || val === 'false' || val === 'off');
+}
+
+function parseUnderlineProp(xml: string): boolean | undefined {
+  const match = /<w:u(?=[\s/>])([^>]*)\/?>/i.exec(xml);
+  if (!match) return undefined;
+  const valMatch = /\bw:val=["']([^"']+)["']/i.exec(match[1]);
+  if (!valMatch) return true;
+  const val = valMatch[1].toLowerCase();
+  return !(val === 'none' || val === '0' || val === 'false');
+}
+
+function parseStrikeProp(xml: string): boolean | undefined {
+  const single = parseToggleProp(xml, 'strike');
+  const dbl = parseToggleProp(xml, 'dstrike');
+  if (single === true || dbl === true) return true;
+  if (single === false || dbl === false) return false;
+  return undefined;
+}
+
+function parseColorProp(xml: string): string | null | undefined {
+  const match = /<w:color(?=[\s/>])([^>]*)\/?>/i.exec(xml);
+  if (!match) return undefined;
+  const valMatch = /\bw:val=["']([^"']+)["']/i.exec(match[1]);
+  if (!valMatch) return undefined;
+  const val = valMatch[1].trim();
+  if (val.toLowerCase() === 'auto') return null;
+  if (/^[0-9a-fA-F]{6}$/.test(val)) return `#${val.toUpperCase()}`;
+  return undefined;
+}
+
+function parseHighlightProp(xml: string): string | null | undefined {
+  const hlMatch = /<w:highlight(?=[\s/>])([^>]*)\/?>/i.exec(xml);
+  if (hlMatch) {
+    const valMatch = /\bw:val=["']([^"']+)["']/i.exec(hlMatch[1]);
+    if (valMatch) {
+      const val = valMatch[1].trim().toLowerCase();
+      if (val === 'none' || val === 'auto') return null;
+      if (val) return val;
+    }
+  }
+  const shdMatch = /<w:shd(?=[\s/>])([^>]*)\/?>/i.exec(xml);
+  if (shdMatch) {
+    const fillMatch = /\bw:fill=["']([^"']+)["']/i.exec(shdMatch[1]);
+    if (fillMatch) {
+      const fill = fillMatch[1].trim();
+      const lower = fill.toLowerCase();
+      if (lower === 'auto' || lower === 'none' || lower === 'clear') return null;
+      if (/^[0-9a-fA-F]{6}$/.test(fill)) {
+        const upper = fill.toUpperCase();
+        if (upper === 'FFFFFF') return null;
+        return `#${upper}`;
+      }
+    }
+  }
+  return undefined;
+}
+
+function parseFontSizeProp(xml: string): number | undefined {
+  const szMatch =
+    /<w:sz(?=[\s/>])([^>]*)\/?>/i.exec(xml) ?? /<w:szCs(?=[\s/>])([^>]*)\/?>/i.exec(xml);
+  if (!szMatch) return undefined;
+  const valMatch = /\bw:val=["'](\d+(?:\.\d+)?)["']/i.exec(szMatch[1]);
+  if (!valMatch) return undefined;
+  const halfPts = parseFloat(valMatch[1]);
+  if (!Number.isFinite(halfPts) || halfPts <= 0) return undefined;
+  return halfPts / 2;
+}
+
+function parseAlignProp(xml: string): BlockStyle['align'] | undefined {
+  const jcMatch = /<w:jc\b[^>]*\bw:val=["']([^"']+)["']/i.exec(xml);
+  if (!jcMatch) return undefined;
+  const val = jcMatch[1].toLowerCase();
+  if (val === 'center') return 'center';
+  if (val === 'right' || val === 'end') return 'right';
+  if (val === 'both' || val === 'distribute') return 'justify';
+  if (val === 'left' || val === 'start') return 'left';
+  return undefined;
+}
+
+function extractRPrPatch(rPrXml: string, theme: ThemeFonts): StylePatch {
+  const patch: StylePatch = {};
+  if (!rPrXml) return patch;
+
+  const bold = parseToggleProp(rPrXml, 'b');
+  if (bold !== undefined) patch.bold = bold;
+  const italic = parseToggleProp(rPrXml, 'i');
+  if (italic !== undefined) patch.italic = italic;
+  const underline = parseUnderlineProp(rPrXml);
+  if (underline !== undefined) patch.underline = underline;
+  const strike = parseStrikeProp(rPrXml);
+  if (strike !== undefined) patch.strike = strike;
+  const color = parseColorProp(rPrXml);
+  if (color !== undefined) patch.color = color;
+  const highlight = parseHighlightProp(rPrXml);
+  if (highlight !== undefined) patch.highlight = highlight;
+  const fontSizePt = parseFontSizeProp(rPrXml);
+  if (fontSizePt !== undefined) patch.fontSizePt = fontSizePt;
+  const fontFamily = extractFontFromRFonts(rPrXml, theme);
+  if (fontFamily !== undefined) patch.fontFamily = fontFamily;
+
+  return patch;
+}
+
+function extractPPrPatch(pPrXml: string): StylePatch {
+  const patch: StylePatch = {};
+  if (!pPrXml) return patch;
+  const withoutRPr = pPrXml.replace(/<w:rPr(?:\s[^>]*?[^/])?>[\s\S]*?<\/w:rPr>/gi, '');
+  const align = parseAlignProp(withoutRPr);
+  if (align !== undefined) patch.align = align;
+  const highlight = parseHighlightProp(withoutRPr);
+  if (highlight !== undefined) patch.highlight = highlight;
+  return patch;
+}
+
+function mergeStylePatches(...patches: Array<StylePatch | undefined>): StylePatch {
+  const out: StylePatch = {};
+  for (const p of patches) {
+    if (!p) continue;
+    if (p.bold !== undefined) out.bold = p.bold;
+    if (p.italic !== undefined) out.italic = p.italic;
+    if (p.underline !== undefined) out.underline = p.underline;
+    if (p.strike !== undefined) out.strike = p.strike;
+    if (p.color !== undefined) out.color = p.color;
+    if (p.highlight !== undefined) out.highlight = p.highlight;
+    if (p.fontSizePt !== undefined) out.fontSizePt = p.fontSizePt;
+    if (p.align !== undefined) out.align = p.align;
+    if (p.fontFamily !== undefined) out.fontFamily = p.fontFamily;
+  }
+  return out;
+}
+
+function patchToBlockStyle(patch: StylePatch, includeAlign = false): BlockStyle | undefined {
+  const style: BlockStyle = {};
+  if (includeAlign && patch.align) style.align = patch.align;
+  if (patch.bold === true) style.bold = true;
+  if (patch.italic === true) style.italic = true;
+  if (patch.underline === true) style.underline = true;
+  if (patch.strike === true) style.strike = true;
+  if (patch.color) style.color = patch.color;
+  if (patch.highlight) style.highlight = patch.highlight;
+  if (patch.fontSizePt !== undefined) style.fontSizePt = patch.fontSizePt;
+  if (patch.fontFamily) style.fontFamily = patch.fontFamily;
+  return Object.keys(style).length > 0 ? style : undefined;
+}
+
 export function parseStylesFontContext(stylesXml: string, themeXml?: string): DocFontContext {
   const theme = themeXml ? parseThemeFonts(themeXml) : {};
   const directStyleFonts = new Map<string, string>();
+  const directStylePatches = new Map<string, StylePatch>();
+  const styleNames = new Map<string, string>();
   const basedOnMap = new Map<string, string>();
   let defaultParagraphStyleId: string | undefined;
 
   const docDefaultsBlock =
     /<w:docDefaults(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:docDefaults>/i.exec(stylesXml)?.[1] ?? '';
-  const docDefaultsFont = extractFontFromRFonts(docDefaultsBlock, theme);
+  const docDefaultRPr =
+    /<w:rPrDefault(?:\s[^>]*?[^/])?>[\s\S]*?<w:rPr(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:rPr>[\s\S]*?<\/w:rPrDefault>/i.exec(
+      docDefaultsBlock,
+    )?.[1] ?? '';
+  const docDefaultPPr =
+    /<w:pPrDefault(?:\s[^>]*?[^/])?>[\s\S]*?<w:pPr(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:pPr>[\s\S]*?<\/w:pPrDefault>/i.exec(
+      docDefaultsBlock,
+    )?.[1] ?? '';
+  const docDefaultStyle = mergeStylePatches(
+    extractPPrPatch(docDefaultPPr),
+    extractRPrPatch(docDefaultRPr, theme),
+  );
+  const docDefaultsFont = docDefaultStyle.fontFamily ?? extractFontFromRFonts(docDefaultsBlock, theme);
 
   const styleRegex = /<w:style(?:\s([^>]*?[^/]))?>([\s\S]*?)<\/w:style>/gi;
   let m: RegExpExecArray | null;
@@ -217,31 +399,63 @@ export function parseStylesFontContext(stylesXml: string, themeXml?: string): Do
       defaultParagraphStyleId = styleId;
     }
 
+    const nameMatch = /<w:name\b[^>]*\bw:val=["']([^"']+)["']/i.exec(body);
+    if (nameMatch) {
+      const nameVal = decodeXmlEntities(nameMatch[1]).trim();
+      if (nameVal) styleNames.set(styleId, nameVal);
+    }
+
     const basedOnMatch = /<w:basedOn\b[^>]*\bw:val=["']([^"']+)["']/i.exec(body);
     if (basedOnMatch) {
       basedOnMap.set(styleId, basedOnMatch[1].toLowerCase());
     }
 
-    const font = extractFontFromRFonts(body, theme);
+    const pPrXml = /<w:pPr(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:pPr>/i.exec(body)?.[1] ?? '';
+    const bodyWithoutPPr = body.replace(/<w:pPr(?:\s[^>]*?[^/])?>[\s\S]*?<\/w:pPr>/gi, '');
+    const rPrXml = /<w:rPr(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:rPr>/i.exec(bodyWithoutPPr)?.[1] ?? '';
+    const patch = mergeStylePatches(extractPPrPatch(pPrXml), extractRPrPatch(rPrXml, theme));
+    if (Object.keys(patch).length > 0) {
+      directStylePatches.set(styleId, patch);
+    }
+
+    const font = patch.fontFamily ?? extractFontFromRFonts(body, theme);
     if (font) {
       directStyleFonts.set(styleId, font);
     }
   }
 
-  // Resolve <w:basedOn> inheritance chains with cycle protection
+  // Resolve <w:basedOn> inheritance chains root-to-child with cycle protection
   const styleFonts = new Map<string, string>();
-  const allStyleIds = new Set([...directStyleFonts.keys(), ...basedOnMap.keys()]);
+  const stylePatches = new Map<string, StylePatch>();
+  const allStyleIds = new Set([
+    ...directStyleFonts.keys(),
+    ...directStylePatches.keys(),
+    ...basedOnMap.keys(),
+    ...styleNames.keys(),
+  ]);
   for (const id of allStyleIds) {
+    const chain: string[] = [];
     let curr: string | undefined = id;
     const visited = new Set<string>();
     while (curr && !visited.has(curr)) {
       visited.add(curr);
-      const found = directStyleFonts.get(curr);
+      chain.push(curr);
+      curr = basedOnMap.get(curr);
+    }
+    chain.reverse();
+
+    const resolvedPatch = mergeStylePatches(...chain.map((sid) => directStylePatches.get(sid)));
+    if (Object.keys(resolvedPatch).length > 0) {
+      stylePatches.set(id, resolvedPatch);
+    }
+
+    // Resolve font walking child-to-root
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const found = directStyleFonts.get(chain[i]);
       if (found) {
         styleFonts.set(id, found);
         break;
       }
-      curr = basedOnMap.get(curr);
     }
   }
 
@@ -252,7 +466,15 @@ export function parseStylesFontContext(stylesXml: string, themeXml?: string): Do
     styleFonts.get('normal');
   const defaultFontFamily = defaultStyleFont ?? docDefaultsFont ?? theme.minor;
 
-  return { theme, defaultFontFamily, styleFonts };
+  return {
+    theme,
+    defaultFontFamily,
+    styleFonts,
+    defaultParagraphStyleId,
+    docDefaultStyle: Object.keys(docDefaultStyle).length > 0 ? docDefaultStyle : undefined,
+    stylePatches,
+    styleNames,
+  };
 }
 
 function extractRunText(rXml: string): string {
@@ -276,57 +498,33 @@ function extractRunText(rXml: string): string {
 
 function extractRunStyleFromRPr(
   rPrXml: string,
-  inheritedFont: string | undefined,
+  inheritedPatch: StylePatch,
   fontContext: DocFontContext,
-  align: BlockStyle['align'],
 ): BlockStyle | undefined {
-  const style: BlockStyle = {};
-  if (align) style.align = align;
-
+  let rStylePatch: StylePatch | undefined;
+  let rStyleFont: string | undefined;
   if (rPrXml) {
-    if (/<w:b(?:\s+w:val="(?:true|1)")?\s*\/>/i.test(rPrXml)) {
-      style.bold = true;
-    }
-    if (/<w:i(?:\s+w:val="(?:true|1)")?\s*\/>/i.test(rPrXml)) {
-      style.italic = true;
-    }
-    const uMatch = /<w:u\b[^>]*w:val="([^"]+)"/i.exec(rPrXml);
-    if (uMatch && uMatch[1].toLowerCase() !== 'none') {
-      style.underline = true;
-    }
-    const colorMatch = /<w:color\b[^>]*w:val="([0-9a-fA-F]{6})"/i.exec(rPrXml);
-    if (colorMatch) {
-      style.color = `#${colorMatch[1].toUpperCase()}`;
-    }
-    const szMatch = /<w:sz\b[^>]*w:val="(\d+)"/i.exec(rPrXml);
-    if (szMatch) {
-      const halfPts = parseInt(szMatch[1], 10);
-      if (!Number.isNaN(halfPts) && halfPts > 0) {
-        style.fontSizePt = halfPts / 2;
-      }
-    }
-  }
-
-  let fontFamily = rPrXml ? extractFontFromRFonts(rPrXml, fontContext.theme) : undefined;
-  if (!fontFamily && rPrXml) {
-    const rStyleMatch = /<w:rStyle\b[^>]*w:val="([^"]+)"/i.exec(rPrXml);
+    const rStyleMatch = /<w:rStyle\b[^>]*\bw:val=["']([^"']+)["']/i.exec(rPrXml);
     if (rStyleMatch) {
-      fontFamily = fontContext.styleFonts.get(rStyleMatch[1].toLowerCase());
+      const rStyleId = rStyleMatch[1].toLowerCase();
+      rStylePatch = fontContext.stylePatches?.get(rStyleId);
+      rStyleFont = fontContext.styleFonts.get(rStyleId);
     }
   }
-  if (!fontFamily) {
-    fontFamily = inheritedFont;
-  }
-  if (fontFamily) {
-    style.fontFamily = fontFamily;
-  }
 
-  return Object.keys(style).length > 0 ? style : undefined;
+  const directPatch = rPrXml ? extractRPrPatch(rPrXml, fontContext.theme) : undefined;
+  const merged = mergeStylePatches(
+    inheritedPatch,
+    rStylePatch,
+    rStyleFont && !rStylePatch?.fontFamily ? { fontFamily: rStyleFont } : undefined,
+    directPatch,
+  );
+  return patchToBlockStyle(merged, false);
 }
 
 function runStyleSignature(style?: BlockStyle): string {
   if (!style) return '';
-  return `${style.fontFamily ?? ''}|${style.fontSizePt ?? ''}|${style.bold ? 1 : 0}|${style.italic ? 1 : 0}|${style.underline ? 1 : 0}|${style.color ?? ''}`;
+  return `${style.fontFamily ?? ''}|${style.fontSizePt ?? ''}|${style.bold ? 1 : 0}|${style.italic ? 1 : 0}|${style.underline ? 1 : 0}|${style.strike ? 1 : 0}|${style.color ?? ''}|${style.highlight ?? ''}`;
 }
 
 function pickTopWeighted<T>(map: Map<T, number>): T | undefined {
@@ -342,7 +540,7 @@ function pickTopWeighted<T>(map: Map<T, number>): T | undefined {
 }
 
 /**
- * Extracts formatting summary and optional mixed-font runs from a <w:p> fragment.
+ * Extracts formatting summary and optional mixed-style runs from a <w:p> fragment.
  * Follows ECMA-376 §17.7.2 precedence: run <w:rPr> -> <w:rStyle> -> <w:pStyle> -> docDefaults,
  * ensuring paragraph-mark <w:pPr><w:rPr> never shadows actual text run fonts (e.g. Parnumation).
  */
@@ -352,25 +550,46 @@ function extractParagraphStyleAndRuns(
 ): { style?: BlockStyle; runs?: DocRun[] } {
   const cleaned = pXml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
   const pPrXml = /<w:pPr(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:pPr>/i.exec(cleaned)?.[1] ?? '';
+  const directPPrPatch = extractPPrPatch(pPrXml);
 
-  let align: BlockStyle['align'];
-  const jcMatch = /<w:jc\b[^>]*w:val=["']([^"']+)["']/i.exec(pPrXml);
-  if (jcMatch) {
-    const val = jcMatch[1].toLowerCase();
-    if (val === 'center') align = 'center';
-    else if (val === 'right' || val === 'end') align = 'right';
-    else if (val === 'both' || val === 'distribute') align = 'justify';
-    else if (val === 'left' || val === 'start') align = 'left';
-  }
+  const defaultStyleId = fontContext.defaultParagraphStyleId ?? 'normal';
+  const defaultStylePatch = fontContext.stylePatches?.get(defaultStyleId);
 
-  let inheritedFont: string | undefined;
-  const pStyleMatch = /<w:pStyle\b[^>]*w:val=["']([^"']+)["']/i.exec(pPrXml);
+  const pStyleMatch = /<w:pStyle\b[^>]*\bw:val=["']([^"']+)["']/i.exec(pPrXml);
+  let styleName: string | undefined;
+  let paragraphBasePatch: StylePatch;
+
   if (pStyleMatch) {
-    inheritedFont = fontContext.styleFonts.get(pStyleMatch[1].toLowerCase());
+    const rawStyleId = decodeXmlEntities(pStyleMatch[1]).trim();
+    const pStyleId = rawStyleId.toLowerCase();
+    const pStylePatch = fontContext.stylePatches?.get(pStyleId);
+    const pStyleFont = fontContext.styleFonts.get(pStyleId);
+
+    paragraphBasePatch = pStylePatch
+      ? mergeStylePatches(fontContext.docDefaultStyle, pStylePatch, directPPrPatch)
+      : mergeStylePatches(
+          fontContext.docDefaultStyle,
+          defaultStylePatch,
+          pStyleFont ? { fontFamily: pStyleFont } : undefined,
+          directPPrPatch,
+        );
+
+    if (pStyleId !== defaultStyleId && pStyleId !== 'normal') {
+      styleName = fontContext.styleNames?.get(pStyleId) ?? rawStyleId;
+    }
+  } else {
+    paragraphBasePatch = mergeStylePatches(
+      fontContext.docDefaultStyle,
+      defaultStylePatch,
+      directPPrPatch,
+    );
   }
-  if (!inheritedFont) {
-    inheritedFont = fontContext.defaultFontFamily;
+
+  if (!paragraphBasePatch.fontFamily && fontContext.defaultFontFamily) {
+    paragraphBasePatch = { ...paragraphBasePatch, fontFamily: fontContext.defaultFontFamily };
   }
+
+  const align = paragraphBasePatch.align;
 
   // Strip <w:pPr> before scanning <w:r> so paragraph-mark formatting never overrides run formatting
   const withoutPPr = cleaned.replace(/<w:pPr(?:\s[^>]*?[^/])?>[\s\S]*?<\/w:pPr>/gi, '');
@@ -380,9 +599,11 @@ function extractParagraphStyleAndRuns(
   const fontWeights = new Map<string, number>();
   const sizeWeights = new Map<number, number>();
   const colorWeights = new Map<string, number>();
+  const highlightWeights = new Map<string, number>();
   let boldChars = 0;
   let italicChars = 0;
   let underlineChars = 0;
+  let strikeChars = 0;
   let totalVisibleChars = 0;
 
   let runMatch: RegExpExecArray | null;
@@ -392,7 +613,7 @@ function extractParagraphStyleAndRuns(
     if (!runText) continue;
 
     const rPrXml = /<w:rPr(?:\s[^>]*?[^/])?>([\s\S]*?)<\/w:rPr>/i.exec(rBody)?.[1] ?? '';
-    const runStyle = extractRunStyleFromRPr(rPrXml, inheritedFont, fontContext, undefined);
+    const runStyle = extractRunStyleFromRPr(rPrXml, paragraphBasePatch, fontContext);
     rawRuns.push({ text: runText, style: runStyle });
 
     const weight = runText.replace(/\s+/g, '').length;
@@ -401,34 +622,40 @@ function extractParagraphStyleAndRuns(
       if (runStyle?.fontFamily) {
         fontWeights.set(runStyle.fontFamily, (fontWeights.get(runStyle.fontFamily) ?? 0) + weight);
       }
-      if (runStyle?.fontSizePt !== undefined) {
-        sizeWeights.set(runStyle.fontSizePt, (sizeWeights.get(runStyle.fontSizePt) ?? 0) + weight);
-      }
-      if (runStyle?.color) {
-        colorWeights.set(runStyle.color, (colorWeights.get(runStyle.color) ?? 0) + weight);
-      }
+      const sizeKey = runStyle?.fontSizePt ?? -1;
+      sizeWeights.set(sizeKey, (sizeWeights.get(sizeKey) ?? 0) + weight);
+      const colorKey = runStyle?.color ?? '';
+      colorWeights.set(colorKey, (colorWeights.get(colorKey) ?? 0) + weight);
+      const hlKey = runStyle?.highlight ?? '';
+      highlightWeights.set(hlKey, (highlightWeights.get(hlKey) ?? 0) + weight);
       if (runStyle?.bold) boldChars += weight;
       if (runStyle?.italic) italicChars += weight;
       if (runStyle?.underline) underlineChars += weight;
+      if (runStyle?.strike) strikeChars += weight;
     }
   }
 
   const summary: BlockStyle = {};
   if (align) summary.align = align;
+  if (styleName) summary.styleName = styleName;
   if (boldChars > 0 && boldChars * 2 >= totalVisibleChars) summary.bold = true;
   if (italicChars > 0 && italicChars * 2 >= totalVisibleChars) summary.italic = true;
   if (underlineChars > 0 && underlineChars * 2 >= totalVisibleChars) summary.underline = true;
+  if (strikeChars > 0 && strikeChars * 2 >= totalVisibleChars) summary.strike = true;
 
   const dominantColor = pickTopWeighted(colorWeights);
   if (dominantColor) summary.color = dominantColor;
 
+  const dominantHighlight = pickTopWeighted(highlightWeights);
+  if (dominantHighlight) summary.highlight = dominantHighlight;
+
   const dominantSize = pickTopWeighted(sizeWeights);
-  if (dominantSize !== undefined) summary.fontSizePt = dominantSize;
+  if (dominantSize !== undefined && dominantSize > 0) summary.fontSizePt = dominantSize;
 
   let dominantFont = pickTopWeighted(fontWeights);
   if (!dominantFont) {
     // Fallback to <w:pPr><w:rPr> only if no text run yielded a font
-    dominantFont = extractFontFromRFonts(pPrXml, fontContext.theme) ?? inheritedFont;
+    dominantFont = extractFontFromRFonts(pPrXml, fontContext.theme) ?? paragraphBasePatch.fontFamily;
   }
   if (dominantFont) summary.fontFamily = dominantFont;
 
@@ -531,21 +758,24 @@ function extractParagraphImage(
   };
 }
 
-function detectParagraphKind(pXml: string): BlockKind {
-  const styleMatch = /<w:pStyle\b[^>]*w:val="([^"]+)"/i.exec(pXml);
+function detectParagraphKind(pXml: string, fontContext: DocFontContext = EMPTY_FONT_CONTEXT): BlockKind {
+  const styleMatch = /<w:pStyle\b[^>]*w:val=["']([^"']+)["']/i.exec(pXml);
   if (styleMatch) {
-    const val = styleMatch[1].toLowerCase();
-    if (val === 'title' || val === 'heading1' || val === 'heading 1' || val === 'judul1') {
-      return 'heading1';
-    }
-    if (val === 'heading2' || val === 'heading 2' || val === 'subtitle' || val === 'judul2') {
-      return 'heading2';
-    }
-    if (val.startsWith('heading') || val.startsWith('judul')) {
-      return 'heading3';
-    }
-    if (val.includes('list')) {
-      return 'list';
+    const rawVal = styleMatch[1].toLowerCase();
+    const mappedName = fontContext.styleNames?.get(rawVal)?.toLowerCase() ?? rawVal;
+    for (const val of [rawVal, mappedName]) {
+      if (val === 'title' || val === 'heading1' || val === 'heading 1' || val === 'judul1') {
+        return 'heading1';
+      }
+      if (val === 'heading2' || val === 'heading 2' || val === 'subtitle' || val === 'judul2') {
+        return 'heading2';
+      }
+      if (val.startsWith('heading') || val.startsWith('judul')) {
+        return 'heading3';
+      }
+      if (val.includes('list')) {
+        return 'list';
+      }
     }
   }
   if (/<w:numPr\b/.test(pXml)) {
@@ -705,7 +935,7 @@ export function extractBlocksFromDocumentXml(
       } else if (text.length > 0) {
         blocks.push({
           id: blockId++,
-          kind: detectParagraphKind(pXml),
+          kind: detectParagraphKind(pXml, fontContext),
           text,
           style,
           ...(runs ? { runs } : {}),
@@ -1082,8 +1312,16 @@ export function buildDocxBuffer(
     if (b.style?.bold) rPrParts.push('<w:b/>');
     if (b.style?.italic) rPrParts.push('<w:i/>');
     if (b.style?.underline) rPrParts.push('<w:u w:val="single"/>');
+    if (b.style?.strike) rPrParts.push('<w:strike/>');
     if (b.style?.color) {
       rPrParts.push(`<w:color w:val="${b.style.color.replace(/^#/, '')}"/>`);
+    }
+    if (b.style?.highlight) {
+      if (b.style.highlight.startsWith('#')) {
+        rPrParts.push(`<w:shd w:val="clear" w:color="auto" w:fill="${b.style.highlight.slice(1)}"/>`);
+      } else {
+        rPrParts.push(`<w:highlight w:val="${escapeXml(b.style.highlight)}"/>`);
+      }
     }
     if (b.style?.fontSizePt) {
       rPrParts.push(`<w:sz w:val="${Math.round(b.style.fontSizePt * 2)}"/>`);

@@ -469,3 +469,40 @@ test('extracts strike, highlight/shading, and preserves minority inline styled r
   assert.equal(blocks[1].style?.strike, true);
   assert.equal(blocks[1].style?.highlight, '#FFF2CC');
 });
+
+test('preserves leading <w:tab/> and spaces without leaking <w:pPr><w:tabs> definitions and skips blank paragraphs', () => {
+  const xml = `
+    <w:document><w:body>
+      <w:p>
+        <w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>
+        <w:r><w:tab/><w:t>Paragraf berindentasi tab.</w:t></w:r>
+      </w:p>
+      <w:p>
+        <w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>
+        <w:r><w:t xml:space="preserve">    Paragraf berindentasi spasi.</w:t></w:r>
+      </w:p>
+      <w:p>
+        <w:r><w:tab/></w:r>
+        <w:r><w:rPr><w:b/></w:rPr><w:t>Tebal</w:t></w:r>
+        <w:r><w:t> biasa.</w:t></w:r>
+      </w:p>
+      <w:p><w:r><w:tab/><w:t xml:space="preserve">   </w:t></w:r></w:p>
+    </w:body></w:document>
+  `;
+
+  const blocks = extractBlocksFromDocumentXml(xml);
+  assert.equal(blocks.length, 3, 'Whitespace-only paragraph should still be skipped');
+  assert.equal(blocks[0].text, '\tParagraf berindentasi tab.');
+  assert.equal(blocks[1].text, '    Paragraf berindentasi spasi.');
+  assert.equal(blocks[2].text, '\tTebal biasa.');
+  assert.equal(blocks[2].runs?.[0].text, '\t');
+  assert.equal(blocks[2].runs?.[1].text, 'Tebal');
+
+  // Round-trip via buildDocxBuffer preserves leading and inline tabs
+  const bytes = buildDocxBuffer([
+    { kind: 'paragraph', text: '\tPasal 1:\tKetentuan Umum' },
+  ]);
+  const parsed = parseDocxBuffer(bytes, 'tab-roundtrip.docx');
+  assert.equal(parsed.blocks[0].text, '\tPasal 1:\tKetentuan Umum');
+});
+

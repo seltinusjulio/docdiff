@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { DiffResult, DiffRow, ParsedDocument, PdfExportOptions } from '../types/diff';
+import { describeWhitespaceDiffNote } from '../utils/whitespaceDiff';
 
 /**
  * Sanitizes characters outside standard WinAnsi range so jsPDF Helvetica renders crisply
@@ -43,6 +44,12 @@ function formatBlockPlainText(row: DiffRow, side: 'old' | 'new'): string {
   } else if (block.kind === 'list') {
     content = `- ${block.text}`;
   }
+  if (side === 'new' && row.type === 'modify') {
+    const wsNote = describeWhitespaceDiffNote(row.oldSpans, row.newSpans);
+    if (wsNote) {
+      content += `\n[Spasi & Tab: ${wsNote}]`;
+    }
+  }
   if (side === 'new' && row.styleChanges && row.styleChanges.length > 0) {
     content += `\n[Format & media: ${row.styleChanges.join(' | ')}]`;
   }
@@ -54,11 +61,16 @@ function formatUnifiedChangeText(row: DiffRow): string {
   if (row.type === 'modify' && row.unifiedSpans && row.unifiedSpans.length > 0) {
     content = row.unifiedSpans
       .map((s) => {
-        if (s.type === 'delete') return `[-${s.text}-]`;
-        if (s.type === 'insert') return `[+${s.text}+]`;
-        return s.text;
+        const display = s.type === 'equal' ? s.text : s.text.replace(/\t/g, '[TAB]');
+        if (s.type === 'delete') return `[-${display}-]`;
+        if (s.type === 'insert') return `[+${display}+]`;
+        return display;
       })
       .join('');
+    const wsNote = describeWhitespaceDiffNote(row.oldSpans, row.newSpans);
+    if (wsNote) {
+      content += `\n[Spasi & Tab: ${wsNote}]`;
+    }
     if (row.styleChanges && row.styleChanges.length > 0) {
       content += `\n[Format & media: ${row.styleChanges.join(' | ')}]`;
     }

@@ -117,20 +117,25 @@ function parseRelationships(relsXml: string): Map<string, string> {
   return map;
 }
 
+const INLINE_TEXT_TOKEN_RE =
+  /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab(?:\s[^>]*)?(?:\/>|><\/w:tab>)|<w:ptab(?:\s[^>]*)?(?:\/>|><\/w:ptab>)|<w:br(?:\s[^>]*)?\/>|<w:cr(?:\s[^>]*)?\/>|<w:softHyphen(?:\s[^>]*)?(?:\/>|><\/w:softHyphen>)/g;
+
 /**
- * Extracts text from a single <w:p> XML fragment, respecting <w:t>, <w:tab/>, <w:br/>,
- * <w:softHyphen/>, and skipping <w:del> (Word tracked deletions).
+ * Extracts text from a single <w:p> XML fragment, respecting <w:t>, <w:tab/>, <w:ptab/>, <w:br/>,
+ * <w:softHyphen/>, and skipping <w:del> (Word tracked deletions) and <w:pPr> (tab stop definitions).
+ * Preserves leading horizontal whitespace (tabs/spaces) so leading indentation edits are detected.
  */
 function extractParagraphText(pXml: string): string {
-  const cleaned = pXml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
+  const cleaned = pXml
+    .replace(/<w:del\b[\s\S]*?<\/w:del>/g, '')
+    .replace(/<w:pPr(?:\s[^>]*?[^/])?>[\s\S]*?<\/w:pPr>/gi, '');
   let out = '';
-  const tokenRegex =
-    /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br(?:\s[^>]*)?\/>|<w:cr\s*\/>|<w:softHyphen(?:\s[^>]*)?(?:\/>|><\/w:softHyphen>)/g;
+  const tokenRegex = new RegExp(INLINE_TEXT_TOKEN_RE.source, 'g');
   let match: RegExpExecArray | null;
   while ((match = tokenRegex.exec(cleaned)) !== null) {
     if (match[1] !== undefined) {
       out += decodeXmlEntities(match[1]);
-    } else if (match[0].startsWith('<w:tab')) {
+    } else if (match[0].startsWith('<w:tab') || match[0].startsWith('<w:ptab')) {
       out += '\t';
     } else if (match[0].startsWith('<w:softHyphen')) {
       out += '\u00AD';
@@ -138,7 +143,8 @@ function extractParagraphText(pXml: string): string {
       out += '\n';
     }
   }
-  return out.trim();
+  if (out.trim().length === 0) return '';
+  return out.replace(/^[\r\n]+/, '').trimEnd();
 }
 
 export interface ThemeFonts {
@@ -479,13 +485,12 @@ export function parseStylesFontContext(stylesXml: string, themeXml?: string): Do
 
 function extractRunText(rXml: string): string {
   let out = '';
-  const tokenRegex =
-    /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br(?:\s[^>]*)?\/>|<w:cr\s*\/>|<w:softHyphen(?:\s[^>]*)?(?:\/>|><\/w:softHyphen>)/g;
+  const tokenRegex = new RegExp(INLINE_TEXT_TOKEN_RE.source, 'g');
   let match: RegExpExecArray | null;
   while ((match = tokenRegex.exec(rXml)) !== null) {
     if (match[1] !== undefined) {
       out += decodeXmlEntities(match[1]);
-    } else if (match[0].startsWith('<w:tab')) {
+    } else if (match[0].startsWith('<w:tab') || match[0].startsWith('<w:ptab')) {
       out += '\t';
     } else if (match[0].startsWith('<w:softHyphen')) {
       out += '\u00AD';
@@ -671,15 +676,16 @@ function extractParagraphStyleAndRuns(
         merged.push({ ...r });
       }
     }
-    // Trim leading/trailing whitespace on outer runs to match extractParagraphText().trim()
-    while (merged.length > 0 && merged[0].text.trim() === '') {
+    // Trim leading line-breaks and trailing whitespace on outer runs to match extractParagraphText(),
+    // while preserving leading horizontal tabs/spaces so indentation remains visible.
+    while (merged.length > 0 && /^[\r\n]+$/.test(merged[0].text)) {
       merged.shift();
     }
     while (merged.length > 0 && merged[merged.length - 1].text.trim() === '') {
       merged.pop();
     }
     if (merged.length > 0) {
-      merged[0] = { ...merged[0], text: merged[0].text.trimStart() };
+      merged[0] = { ...merged[0], text: merged[0].text.replace(/^[\r\n]+/, '') };
       merged[merged.length - 1] = {
         ...merged[merged.length - 1],
         text: merged[merged.length - 1].text.trimEnd(),
@@ -1331,9 +1337,12 @@ export function buildDocxBuffer(
     }
     const rPr = rPrParts.length > 0 ? `<w:rPr>${rPrParts.join('')}</w:rPr>` : '';
 
-    bodyParts.push(
-      `<w:p>${pPr}<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`,
-    );
+    const runContent = text
+      .split('\t')
+      .map((seg) => (seg ? `<w:t xml:space="preserve">${escapeXml(seg)}</w:t>` : ''))
+      .join('<w:tab/>');
+
+    bodyParts.push(`<w:p>${pPr}<w:r>${rPr}${runContent}</w:r></w:p>`);
   }
 
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

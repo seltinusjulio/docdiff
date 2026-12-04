@@ -21,6 +21,16 @@ import type {
 } from '../types/diff';
 import { buildBlockInlineStyle } from '../utils/fontStyle';
 import {
+  applyPendingHeightUpdates,
+  computeRowLayoutMetrics,
+  createHeightFlushController,
+  createRowHeightCache,
+  measureSingleRowBorderBoxHeight,
+  measureSplitRowBorderBoxHeight,
+  type HeightFlushController,
+  type RowHeightCache,
+} from '../utils/rowHeightManager';
+import {
   computeSyncedScrollTop,
   computeVisibleSlice,
   createScrollSyncGuard,
@@ -28,6 +38,12 @@ import {
   resolveAnchorRowInList,
   type ScrollPaneSide,
 } from '../utils/scrollSync';
+import {
+  describeWhitespaceDiffNote,
+  hasWhitespaceOrTabDiff,
+  tokenizeChangedSpanForDisplay,
+  tokenizeEqualSpanForDisplay,
+} from '../utils/whitespaceDiff';
 
 export interface ViewportScrollAnchor {
   rowId: number;
@@ -63,29 +79,16 @@ interface VirtualizedDiffViewportProps {
   onResetFilters: () => void;
 }
 
-function estimateRowHeight(row: DiffRow, viewMode: ViewMode): number {
-  const isImage = row.oldBlock?.kind === 'image' || row.newBlock?.kind === 'image';
-  if (isImage) {
-    return viewMode === 'unified' && row.type === 'modify' ? 420 : 230;
+const rowsIdentityMap = new WeakMap<DiffRow[], number>();
+let nextRowsIdentity = 1;
+
+function getRowsIdentity(rows: DiffRow[]): number {
+  let id = rowsIdentityMap.get(rows);
+  if (id === undefined) {
+    id = nextRowsIdentity++;
+    rowsIdentityMap.set(rows, id);
   }
-
-  const oldLen = row.oldBlock?.text.length ?? 0;
-  const newLen = row.newBlock?.text.length ?? 0;
-  const maxLen = Math.max(oldLen, newLen);
-
-  const isTable = row.oldBlock?.kind === 'table' || row.newBlock?.kind === 'table';
-  if (isTable) {
-    const tableRowCount = Math.max(
-      row.oldBlock?.tableRows?.length ?? 0,
-      row.newBlock?.tableRows?.length ?? 0,
-    );
-    return Math.max(84, tableRowCount * 36 + 28);
-  }
-
-  const charsPerLine = viewMode === 'split' ? 56 : 112;
-  const lines = Math.max(1, Math.ceil(maxLen / charsPerLine));
-  const styleExtra = row.styleChanges && row.styleChanges.length > 0 ? 24 : 0;
-  return Math.max(48, lines * 22 + 24 + styleExtra);
+  return id;
 }
 
 function highlightSearch(text: string, query: string): React.ReactNode {
@@ -107,35 +110,120 @@ function highlightSearch(text: string, query: string): React.ReactNode {
   );
 }
 
+function renderChangedWhitespaceText(
+  text: string,
+  searchQuery: string,
+  variant: 'delete' | 'insert',
+): React.ReactNode {
+  const tokens = tokenizeChangedSpanForDisplay(text);
+  const isDelete = variant === 'delete';
+  return tokens.map((tok, tIdx) => {
+    if (tok.kind === 'tab') {
+      return (
+        <span
+          key={tIdx}
+          data-ws-marker="tab"
+          title={isDelete ? 'Tab dihapus' : 'Tab ditambahkan'}
+          aria-label="Tab"
+          className={`inline-flex items-center rounded-xs border px-1 font-mono text-[11px] leading-tight no-underline select-none align-baseline ${
+            isDelete
+              ? 'border-rose-400/80 bg-rose-200/90 text-rose-900'
+              : 'border-emerald-400/80 bg-emerald-200/90 text-emerald-900'
+          }`}
+        >
+          → Tab
+        </span>
+      );
+    }
+    if (tok.kind === 'space') {
+      return (
+        <span
+          key={tIdx}
+          data-ws-marker="space"
+          title={isDelete ? 'Spasi dihapus' : 'Spasi ditambahkan'}
+          aria-label="Spasi"
+          className={`inline-block font-mono font-bold no-underline select-none ${
+            isDelete ? 'text-rose-700' : 'text-emerald-700'
+          }`}
+        >
+          ·
+        </span>
+      );
+    }
+    if (tok.kind === 'newline') {
+      return '\n';
+    }
+    return <React.Fragment key={tIdx}>{highlightSearch(tok.text, searchQuery)}</React.Fragment>;
+  });
+}
+
+function renderEqualWhitespaceText(
+  text: string,
+  searchQuery: string,
+  highlightTabs: boolean,
+): React.ReactNode {
+  const tokens = tokenizeEqualSpanForDisplay(text, highlightTabs);
+  if (tokens.length === 1 && tokens[0].kind === 'text') {
+    return highlightSearch(text, searchQuery);
+  }
+  return tokens.map((tok, tIdx) => {
+    if (tok.kind === 'tab') {
+      return (
+        <span
+          key={tIdx}
+          data-ws-marker="tab-equal"
+          title="Tab (sama)"
+          className="inline-block min-w-[2ch] font-mono text-[11px] text-slate-400 select-none"
+        >
+          →
+        </span>
+      );
+    }
+    return <React.Fragment key={tIdx}>{highlightSearch(tok.text, searchQuery)}</React.Fragment>;
+  });
+}
+
 function renderSpans(
   spans: WordSpan[],
   searchQuery: string,
   mode: 'old' | 'new' | 'unified',
+  highlightEqualTabs = false,
 ): React.ReactNode {
   return spans.map((span, idx) => {
-    const content = highlightSearch(span.text, searchQuery);
     if (span.type === 'delete') {
+      const isWsOnly = /^[ \t\r\n]+$/.test(span.text);
       return (
         <del
           key={idx}
-          className="rounded-xs bg-rose-200/80 px-0.5 text-rose-950 line-through decoration-rose-700/70"
+          className={`rounded-xs bg-rose-200/80 px-0.5 text-rose-950 ${
+            isWsOnly
+              ? 'inline-block font-mono text-[13px] leading-snug no-underline align-baseline'
+              : 'line-through decoration-rose-700/70'
+          }`}
         >
-          {content}
+          {renderChangedWhitespaceText(span.text, searchQuery, 'delete')}
         </del>
       );
     }
     if (span.type === 'insert') {
+      const isWsOnly = /^[ \t\r\n]+$/.test(span.text);
       return (
         <ins
           key={idx}
-          className="rounded-xs bg-emerald-200/80 px-0.5 text-emerald-950 no-underline"
+          className={`rounded-xs bg-emerald-200/80 px-0.5 text-emerald-950 no-underline ${
+            isWsOnly ? 'inline-block font-mono text-[13px] leading-snug align-baseline' : ''
+          }`}
         >
-          {content}
+          {renderChangedWhitespaceText(span.text, searchQuery, 'insert')}
         </ins>
       );
     }
     if (mode === 'old' || mode === 'new' || mode === 'unified') {
-      return <React.Fragment key={idx}>{content}</React.Fragment>;
+      return (
+        <React.Fragment key={idx}>
+          {renderEqualWhitespaceText(span.text, searchQuery, highlightEqualTabs)}
+        </React.Fragment>
+      );
     }
     return null;
   });
@@ -150,9 +238,9 @@ function blockTypographyClass(kind?: DocBlock['kind']): string {
     case 'heading3':
       return 'font-display text-sm font-semibold text-slate-800';
     case 'list':
-      return 'text-sm leading-relaxed text-slate-800 pl-3';
+      return 'text-sm leading-normal text-slate-800 pl-3';
     default:
-      return 'text-sm leading-relaxed text-slate-800';
+      return 'text-sm leading-normal text-slate-800';
   }
 }
 
@@ -195,7 +283,7 @@ const BlockTable: React.FC<{
               return (
                 <td
                   key={cIdx}
-                  className={`border-r border-slate-200/70 px-2.5 py-1.5 last:border-r-0 align-top ${blockStyleClasses(cellStyle, showStyleVisuals)}`}
+                  className={`border-r border-slate-200/70 px-2.5 py-1.5 last:border-r-0 align-top whitespace-pre-wrap [tab-size:4] ${blockStyleClasses(cellStyle, showStyleVisuals)}`}
                   style={buildBlockInlineStyle(cellStyle, showStyleVisuals, true)}
                 >
                   {highlightSearch(cell, searchQuery)}
@@ -269,9 +357,21 @@ const StyleChangeNotes: React.FC<{ notes?: string[] }> = ({ notes }) => {
   return (
     <p
       data-testid="style-change-notes"
-      className="mt-1.5 text-[11px] leading-normal text-amber-800"
+      className="mt-1 text-[11px] leading-snug text-amber-800"
     >
       <span className="font-medium">Format &amp; media:</span> {notes.join(' · ')}
+    </p>
+  );
+};
+
+const WhitespaceChangeNote: React.FC<{ note: string | null }> = ({ note }) => {
+  if (!note) return null;
+  return (
+    <p
+      data-testid="whitespace-change-note"
+      className="mt-1 text-[11px] leading-snug text-sky-800"
+    >
+      <span className="font-medium">Spasi &amp; Tab:</span> {note}
     </p>
   );
 };
@@ -280,12 +380,18 @@ interface SplitPaneRowProps {
   side: ScrollPaneSide;
   row: DiffRow;
   compareMode: CompareMode;
+  measureKey: string;
   top: number;
   alignedHeight: number;
   isActive: boolean;
   isActiveSearchMatch: boolean;
   searchQuery: string;
-  onMeasureNaturalHeight: (side: ScrollPaneSide, id: number, height: number) => void;
+  onMeasureNaturalHeight: (
+    scope: string,
+    side: ScrollPaneSide,
+    id: number,
+    height: number,
+  ) => void;
   onSelect: (row: DiffRow) => void;
 }
 
@@ -299,6 +405,7 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
     side,
     row,
     compareMode,
+    measureKey,
     top,
     alignedHeight,
     isActive,
@@ -312,9 +419,13 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
     const reportHeight = useCallback(() => {
       const node = innerRef.current;
       if (!node) return;
-      const h = Math.ceil(node.getBoundingClientRect().height);
-      if (h > 0) onMeasureNaturalHeight(side, row.id, h);
-    }, [side, row.id, onMeasureNaturalHeight]);
+      const h = measureSplitRowBorderBoxHeight(node.getBoundingClientRect().height);
+      if (h > 0) onMeasureNaturalHeight(measureKey, side, row.id, h);
+    }, [measureKey, side, row.id, onMeasureNaturalHeight]);
+
+    useLayoutEffect(() => {
+      reportHeight();
+    }, [reportHeight]);
 
     useEffect(() => {
       const node = innerRef.current;
@@ -333,6 +444,12 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
     const lineNum = isLeft ? row.oldNumber : row.newNumber;
     const showStyleVisuals = compareMode === 'full';
     const styleCls = blockStyleClasses(block?.style, showStyleVisuals);
+    const hasWsDiff =
+      row.type === 'modify' && hasWhitespaceOrTabDiff(row.oldSpans, row.newSpans);
+    const wsNote =
+      !isLeft && row.type === 'modify'
+        ? describeWhitespaceDiffNote(row.oldSpans, row.newSpans)
+        : null;
 
     const bgClass = isLeft
       ? row.type === 'delete'
@@ -382,7 +499,7 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
         onClick={() => onSelect(row)}
         className={`absolute left-0 right-0 top-0 overflow-hidden border-b border-slate-200/80 ${bgClass} ${activeRing}`}
       >
-        <div ref={innerRef} className="grid grid-cols-[40px_20px_1fr] items-start gap-2 px-3 py-3 sm:px-4">
+        <div ref={innerRef} className="grid grid-cols-[40px_20px_1fr] items-start gap-2 px-3 py-2 sm:px-4">
           <span className="font-mono text-[11px] text-slate-400 tabular-nums text-right select-none pt-0.5">
             {lineNum ?? ''}
           </span>
@@ -405,7 +522,7 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
                 />
               ) : row.type === 'modify' && (isLeft ? row.oldSpans : row.newSpans) ? (
                 <p
-                  className={styleCls}
+                  className={`whitespace-pre-wrap [tab-size:4] ${styleCls}`}
                   style={buildBlockInlineStyle(block.style, showStyleVisuals, true)}
                 >
                   {block.kind === 'list' && (
@@ -417,11 +534,12 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
                     (isLeft ? row.oldSpans : row.newSpans)!,
                     searchQuery,
                     isLeft ? 'old' : 'new',
+                    hasWsDiff,
                   )}
                 </p>
               ) : (
                 <p
-                  className={`${
+                  className={`whitespace-pre-wrap [tab-size:4] ${
                     showStyleVisuals && block.runs
                       ? blockAlignClasses(block.style, showStyleVisuals)
                       : styleCls
@@ -461,6 +579,7 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
                 {isLeft ? '(Tidak ada di dokumen asli)' : '(Dihapus pada revisi)'}
               </span>
             )}
+            {!isLeft && <WhitespaceChangeNote note={wsNote} />}
             {showStyleVisuals && !isLeft && <StyleChangeNotes notes={row.styleChanges} />}
           </div>
         </div>
@@ -476,10 +595,11 @@ interface SingleStreamRowProps {
   top: number;
   viewMode: ViewMode;
   compareMode: CompareMode;
+  measureKey: string;
   isActive: boolean;
   isActiveSearchMatch: boolean;
   searchQuery: string;
-  onHeight: (id: number, height: number) => void;
+  onHeight: (scope: string, id: number, height: number) => void;
   onSelect: (row: DiffRow) => void;
 }
 
@@ -492,6 +612,7 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
     top,
     viewMode,
     compareMode,
+    measureKey,
     isActive,
     isActiveSearchMatch,
     searchQuery,
@@ -503,9 +624,13 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
     const reportHeight = useCallback(() => {
       const node = elRef.current;
       if (!node) return;
-      const h = Math.ceil(node.getBoundingClientRect().height);
-      if (h > 0) onHeight(row.id, h);
-    }, [row.id, onHeight]);
+      const h = measureSingleRowBorderBoxHeight(node.getBoundingClientRect().height);
+      if (h > 0) onHeight(measureKey, row.id, h);
+    }, [measureKey, row.id, onHeight]);
+
+    useLayoutEffect(() => {
+      reportHeight();
+    }, [reportHeight]);
 
     useEffect(() => {
       const node = elRef.current;
@@ -520,6 +645,10 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
     }, [reportHeight]);
 
     const showStyleVisuals = compareMode === 'full';
+    const hasWsDiff =
+      row.type === 'modify' && hasWhitespaceOrTabDiff(row.oldSpans, row.newSpans);
+    const wsNote =
+      row.type === 'modify' ? describeWhitespaceDiffNote(row.oldSpans, row.newSpans) : null;
     const activeRing = isActiveSearchMatch
       ? 'ring-2 ring-inset ring-amber-500/80 z-10'
       : isActive
@@ -557,7 +686,7 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
           onClick={() => onSelect(row)}
           className={`absolute left-0 right-0 top-0 border-b border-slate-200/80 ${bgClass} ${activeRing}`}
         >
-          <div className="grid grid-cols-[44px_44px_28px_1fr] items-start gap-2 px-3 py-3 sm:px-5">
+          <div className="grid grid-cols-[44px_44px_28px_1fr] items-start gap-2 px-3 py-2 sm:px-5">
             <span className="font-mono text-[11px] text-slate-400 tabular-nums text-right select-none pt-0.5">
               {row.oldNumber ?? '—'}
             </span>
@@ -614,7 +743,7 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                 </div>
               ) : row.type === 'modify' && row.unifiedSpans ? (
                 <p
-                  className={blockStyleClasses(primaryBlock?.style, showStyleVisuals)}
+                  className={`whitespace-pre-wrap [tab-size:4] ${blockStyleClasses(primaryBlock?.style, showStyleVisuals)}`}
                   style={buildBlockInlineStyle(primaryBlock?.style, showStyleVisuals, true)}
                 >
                   {primaryBlock?.kind === 'list' && (
@@ -622,15 +751,15 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                       •
                     </span>
                   )}
-                  {renderSpans(row.unifiedSpans, searchQuery, 'unified')}
+                  {renderSpans(row.unifiedSpans, searchQuery, 'unified', hasWsDiff)}
                 </p>
               ) : (
                 <p
-                  className={
+                  className={`whitespace-pre-wrap [tab-size:4] ${
                     showStyleVisuals && primaryBlock?.runs
                       ? blockAlignClasses(primaryBlock.style, showStyleVisuals)
                       : blockStyleClasses(primaryBlock?.style, showStyleVisuals)
-                  }
+                  }`}
                   style={
                     showStyleVisuals && primaryBlock?.runs
                       ? undefined
@@ -655,6 +784,7 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                     : highlightSearch(primaryBlock?.text ?? '', searchQuery)}
                 </p>
               )}
+              <WhitespaceChangeNote note={wsNote} />
               {showStyleVisuals && <StyleChangeNotes notes={row.styleChanges} />}
             </div>
           </div>
@@ -694,7 +824,7 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
         onClick={() => onSelect(row)}
         className={`absolute left-0 right-0 top-0 grid grid-cols-1 border-b border-slate-200/80 ${activeRing}`}
       >
-        <div className={`grid grid-cols-[40px_20px_1fr] items-start gap-2 border-b border-slate-200/60 px-3 py-3 ${leftBg}`}>
+        <div className={`grid grid-cols-[40px_20px_1fr] items-start gap-2 border-b border-slate-200/60 px-3 py-2 ${leftBg}`}>
           <span className="font-mono text-[11px] text-slate-400 tabular-nums text-right select-none pt-0.5">
             {row.oldNumber ?? ''}
           </span>
@@ -717,18 +847,18 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                 />
               ) : row.type === 'modify' && row.oldSpans ? (
                 <p
-                  className={blockStyleClasses(row.oldBlock.style, showStyleVisuals)}
+                  className={`whitespace-pre-wrap [tab-size:4] ${blockStyleClasses(row.oldBlock.style, showStyleVisuals)}`}
                   style={buildBlockInlineStyle(row.oldBlock.style, showStyleVisuals, true)}
                 >
-                  {renderSpans(row.oldSpans, searchQuery, 'old')}
+                  {renderSpans(row.oldSpans, searchQuery, 'old', hasWsDiff)}
                 </p>
               ) : (
                 <p
-                  className={
+                  className={`whitespace-pre-wrap [tab-size:4] ${
                     showStyleVisuals && row.oldBlock.runs
                       ? blockAlignClasses(row.oldBlock.style, showStyleVisuals)
                       : blockStyleClasses(row.oldBlock.style, showStyleVisuals)
-                  }
+                  }`}
                   style={
                     showStyleVisuals && row.oldBlock.runs
                       ? undefined
@@ -749,7 +879,7 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
             )}
           </div>
         </div>
-        <div className={`grid grid-cols-[40px_20px_1fr] items-start gap-2 px-3 py-3 ${rightBg}`}>
+        <div className={`grid grid-cols-[40px_20px_1fr] items-start gap-2 px-3 py-2 ${rightBg}`}>
           <span className="font-mono text-[11px] text-slate-400 tabular-nums text-right select-none pt-0.5">
             {row.newNumber ?? ''}
           </span>
@@ -772,18 +902,18 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                 />
               ) : row.type === 'modify' && row.newSpans ? (
                 <p
-                  className={blockStyleClasses(row.newBlock.style, showStyleVisuals)}
+                  className={`whitespace-pre-wrap [tab-size:4] ${blockStyleClasses(row.newBlock.style, showStyleVisuals)}`}
                   style={buildBlockInlineStyle(row.newBlock.style, showStyleVisuals, true)}
                 >
-                  {renderSpans(row.newSpans, searchQuery, 'new')}
+                  {renderSpans(row.newSpans, searchQuery, 'new', hasWsDiff)}
                 </p>
               ) : (
                 <p
-                  className={
+                  className={`whitespace-pre-wrap [tab-size:4] ${
                     showStyleVisuals && row.newBlock.runs
                       ? blockAlignClasses(row.newBlock.style, showStyleVisuals)
                       : blockStyleClasses(row.newBlock.style, showStyleVisuals)
-                  }
+                  }`}
                   style={
                     showStyleVisuals && row.newBlock.runs
                       ? undefined
@@ -802,6 +932,7 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
             ) : (
               <span className="text-xs italic text-slate-400">(Dihapus pada revisi)</span>
             )}
+            <WhitespaceChangeNote note={wsNote} />
             {showStyleVisuals && <StyleChangeNotes notes={row.styleChanges} />}
           </div>
         </div>
@@ -858,29 +989,44 @@ export const VirtualizedDiffViewport = forwardRef<
     const leftScrollRef = useRef<HTMLDivElement>(null);
     const rightScrollRef = useRef<HTMLDivElement>(null);
 
-    const layoutScope = `${viewMode}:${isDesktop ? 1 : 0}:${compareMode}:${rows.length}`;
-    const layoutScopeRef = useRef(layoutScope);
+    const [fontVersion, setFontVersion] = useState(0);
+
+    // Re-measure rows when embedded or web fonts finish loading (e.g., custom notation fonts)
     useEffect(() => {
+      if (typeof document === 'undefined' || !('fonts' in document)) return undefined;
+      let active = true;
+      const bump = () => {
+        if (active) setFontVersion((v) => v + 1);
+      };
+      void document.fonts.ready.then(bump);
+      document.fonts.addEventListener?.('loadingdone', bump);
+      return () => {
+        active = false;
+        document.fonts.removeEventListener?.('loadingdone', bump);
+      };
+    }, []);
+
+    const rowsIdentity = getRowsIdentity(rows);
+    const layoutScope = `${viewMode}:${isDesktop ? 1 : 0}:${compareMode}:${rowsIdentity}:${rows.length}:${fontVersion}`;
+    const layoutScopeRef = useRef(layoutScope);
+    useLayoutEffect(() => {
       layoutScopeRef.current = layoutScope;
     }, [layoutScope]);
 
-    const [heightCache, setHeightCache] = useState<{
-      scope: string;
-      single: Map<number, number>;
-      left: Map<number, number>;
-      right: Map<number, number>;
-    }>(() => ({
-      scope: layoutScope,
-      single: new Map(),
-      left: new Map(),
-      right: new Map(),
-    }));
+    const [heightCache, setHeightCache] = useState<RowHeightCache>(() =>
+      createRowHeightCache(layoutScope),
+    );
 
-    const pendingHeightsRef = useRef<{
-      single: Array<[number, number]>;
-      left: Array<[number, number]>;
-      right: Array<[number, number]>;
-    }>({ single: [], left: [], right: [] });
+    const flushControllerRef = useRef<HeightFlushController | null>(null);
+    const getFlushController = useCallback((): HeightFlushController => {
+      if (flushControllerRef.current === null) {
+        flushControllerRef.current = createHeightFlushController((drained) => {
+          const targetScope = layoutScopeRef.current;
+          setHeightCache((prev) => applyPendingHeightUpdates(prev, targetScope, drained));
+        });
+      }
+      return flushControllerRef.current;
+    }, []);
 
     const [singleScrollTop, setSingleScrollTop] = useState(0);
     const [leftScrollTop, setLeftScrollTop] = useState(0);
@@ -889,7 +1035,6 @@ export const VirtualizedDiffViewport = forwardRef<
 
     const syncGuardRef = useRef(createScrollSyncGuard());
     const releaseTimerRef = useRef<number | null>(null);
-    const pendingFlushRef = useRef<number | null>(null);
     const pinnedAnchorRef = useRef<{
       rowId: number;
       alignTopOffset: number;
@@ -898,58 +1043,6 @@ export const VirtualizedDiffViewport = forwardRef<
 
     const clearPinnedAnchor = useCallback(() => {
       pinnedAnchorRef.current = null;
-    }, []);
-
-    const scheduleFlush = useCallback(() => {
-      if (pendingFlushRef.current === null) {
-        pendingFlushRef.current = requestAnimationFrame(() => {
-          pendingFlushRef.current = null;
-          const queued = pendingHeightsRef.current;
-          if (
-            queued.single.length === 0 &&
-            queued.left.length === 0 &&
-            queued.right.length === 0
-          ) {
-            return;
-          }
-          const singleUpdates = queued.single.splice(0);
-          const leftUpdates = queued.left.splice(0);
-          const rightUpdates = queued.right.splice(0);
-          const targetScope = layoutScopeRef.current;
-
-          setHeightCache((prev) => {
-            const isSameScope = prev.scope === targetScope;
-            let single = isSameScope ? prev.single : new Map<number, number>();
-            let left = isSameScope ? prev.left : new Map<number, number>();
-            let right = isSameScope ? prev.right : new Map<number, number>();
-            let changed = !isSameScope;
-
-            for (const [id, h] of singleUpdates) {
-              if (single.get(id) !== h) {
-                if (single === prev.single) single = new Map(single);
-                single.set(id, h);
-                changed = true;
-              }
-            }
-            for (const [id, h] of leftUpdates) {
-              if (left.get(id) !== h) {
-                if (left === prev.left) left = new Map(left);
-                left.set(id, h);
-                changed = true;
-              }
-            }
-            for (const [id, h] of rightUpdates) {
-              if (right.get(id) !== h) {
-                if (right === prev.right) right = new Map(right);
-                right.set(id, h);
-                changed = true;
-              }
-            }
-
-            return changed ? { scope: targetScope, single, left, right } : prev;
-          });
-        });
-      }
     }, []);
 
     // When re-enabling syncScroll, immediately align Right Pane to Left Pane's position
@@ -991,56 +1084,38 @@ export const VirtualizedDiffViewport = forwardRef<
     }, [isDualPane]);
 
     useEffect(() => {
+      const controller = getFlushController();
+      const syncGuard = syncGuardRef.current;
+      controller.resumeIfPending();
       return () => {
-        if (pendingFlushRef.current !== null) cancelAnimationFrame(pendingFlushRef.current);
-        if (releaseTimerRef.current !== null) window.clearTimeout(releaseTimerRef.current);
+        controller.cancel();
+        if (releaseTimerRef.current !== null) {
+          window.clearTimeout(releaseTimerRef.current);
+          releaseTimerRef.current = null;
+        }
+        syncGuard.release();
       };
-    }, []);
+    }, [getFlushController]);
 
     const handleSingleRowHeight = useCallback(
-      (id: number, height: number) => {
-        pendingHeightsRef.current.single.push([id, height]);
-        scheduleFlush();
+      (scope: string, id: number, height: number) => {
+        getFlushController().enqueueSingle(scope, id, height);
       },
-      [scheduleFlush],
+      [getFlushController],
     );
 
     const handleSplitNaturalHeight = useCallback(
-      (side: ScrollPaneSide, id: number, height: number) => {
-        if (side === 'left') pendingHeightsRef.current.left.push([id, height]);
-        else pendingHeightsRef.current.right.push([id, height]);
-        scheduleFlush();
+      (scope: string, side: ScrollPaneSide, id: number, height: number) => {
+        getFlushController().enqueueSplit(scope, side, id, height);
       },
-      [scheduleFlush],
+      [getFlushController],
     );
 
     // Compute aligned row heights & prefix sums from pure React state snapshot
-    const { offsets, rowHeights, totalHeight } = useMemo(() => {
-      const activeCache = heightCache.scope === layoutScope ? heightCache : null;
-      const off = new Float64Array(rows.length + 1);
-      const heights = new Float64Array(rows.length);
-      let acc = 0;
-      for (let i = 0; i < rows.length; i++) {
-        off[i] = acc;
-        const id = rows[i].id;
-        let h: number;
-        if (isDualPane) {
-          const leftH = activeCache?.left.get(id);
-          const rightH = activeCache?.right.get(id);
-          if (leftH !== undefined || rightH !== undefined) {
-            h = Math.max(leftH ?? 0, rightH ?? 0, 44);
-          } else {
-            h = estimateRowHeight(rows[i], 'split');
-          }
-        } else {
-          h = activeCache?.single.get(id) ?? estimateRowHeight(rows[i], viewMode);
-        }
-        heights[i] = h;
-        acc += h;
-      }
-      off[rows.length] = acc;
-      return { offsets: off, rowHeights: heights, totalHeight: acc };
-    }, [rows, viewMode, isDualPane, heightCache, layoutScope]);
+    const { offsets, rowHeights, totalHeight } = useMemo(
+      () => computeRowLayoutMetrics(rows, viewMode, isDualPane, heightCache, layoutScope),
+      [rows, viewMode, isDualPane, heightCache, layoutScope],
+    );
 
     // Bidirectional synchronized scroll handler for dual panels
     const handlePaneScroll = useCallback(
@@ -1306,6 +1381,7 @@ export const VirtualizedDiffViewport = forwardRef<
                       side="left"
                       row={row}
                       compareMode={compareMode}
+                      measureKey={layoutScope}
                       top={offsets[absoluteIdx]}
                       alignedHeight={rowHeights[absoluteIdx]}
                       isActive={activeRowId === row.id}
@@ -1349,6 +1425,7 @@ export const VirtualizedDiffViewport = forwardRef<
                       side="right"
                       row={row}
                       compareMode={compareMode}
+                      measureKey={layoutScope}
                       top={offsets[absoluteIdx]}
                       alignedHeight={rowHeights[absoluteIdx]}
                       isActive={activeRowId === row.id}
@@ -1419,6 +1496,7 @@ export const VirtualizedDiffViewport = forwardRef<
                   top={offsets[absoluteIdx]}
                   viewMode={viewMode}
                   compareMode={compareMode}
+                  measureKey={layoutScope}
                   isActive={activeRowId === row.id}
                   isActiveSearchMatch={activeSearchRowId === row.id}
                   searchQuery={searchQuery}

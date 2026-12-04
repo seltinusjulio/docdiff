@@ -1,6 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import type { DiffOptions, DiffResult, DiffRow } from '../types/diff';
+import { describeWhitespaceDiffNote } from '../utils/whitespaceDiff';
 
 interface ChangeSidebarProps {
   diff: DiffResult;
@@ -263,9 +264,13 @@ export const ChangeSidebar: React.FC<ChangeSidebarProps> = ({
           <div className="diff-scroll flex-1 overflow-y-auto divide-y divide-slate-100">
             {changedRows.map((row) => {
               const meta = getChangeMeta(row);
-              const previewText = row.newBlock?.text ?? row.oldBlock?.text ?? '';
+              const previewText = (row.newBlock?.text ?? row.oldBlock?.text ?? '').trim();
               const isActive = row.changeIndex === activeChangeIndex;
               const numRef = row.newNumber ?? row.oldNumber ?? 0;
+              const wsNote =
+                row.type === 'modify'
+                  ? describeWhitespaceDiffNote(row.oldSpans, row.newSpans)
+                  : null;
 
               return (
                 <button
@@ -290,6 +295,7 @@ export const ChangeSidebar: React.FC<ChangeSidebarProps> = ({
                     </span>
                   </div>
                   <p className="truncate text-xs text-slate-700">{previewText}</p>
+                  {wsNote && <p className="truncate text-[11px] text-sky-700">{wsNote}</p>}
                   {row.styleChanges && row.styleChanges.length > 0 && (
                     <p className="truncate text-[11px] text-slate-500">
                       {row.styleChanges.join(' · ')}

@@ -350,3 +350,71 @@ test('full mode detects inline partial-word style changes, named style changes, 
   assert.ok(res.rows[4].styleChanges?.some((n) => n.includes('Format 1 sel tabel berubah')));
 });
 
+test('detects leading tab additions/removals and distinguishes tabs from spaces with exact spans', () => {
+  const oldBlocks: DocBlock[] = [
+    { id: 0, kind: 'paragraph', text: 'Paragraf tanpa tab.' },
+    { id: 1, kind: 'paragraph', text: '\tParagraf dengan tab.' },
+    { id: 2, kind: 'paragraph', text: '\t\tParagraf dua tab.' },
+    { id: 3, kind: 'paragraph', text: 'Nama:\tBudi Santoso' },
+  ];
+  const newBlocks: DocBlock[] = [
+    { id: 0, kind: 'paragraph', text: '\tParagraf tanpa tab.' },
+    { id: 1, kind: 'paragraph', text: '    Paragraf dengan tab.' },
+    { id: 2, kind: 'paragraph', text: '\tParagraf dua tab.' },
+    { id: 3, kind: 'paragraph', text: 'Nama: Budi Santoso' },
+  ];
+
+  const strict = computeDocumentDiff(oldBlocks, newBlocks, {
+    mode: 'text',
+    ignoreWhitespace: false,
+    ignoreCase: false,
+    ignoreSoftHyphen: false,
+  });
+
+  assert.equal(strict.stats.totalChanges, 4);
+  assert.equal(strict.stats.modifiedCount, 4);
+
+  // 1. Leading tab added
+  assert.deepEqual(strict.rows[0].newSpans, [
+    { type: 'insert', text: '\t' },
+    { type: 'equal', text: 'Paragraf tanpa tab.' },
+  ]);
+
+  // 2. Leading tab replaced by 4 spaces
+  assert.deepEqual(strict.rows[1].oldSpans, [
+    { type: 'delete', text: '\t' },
+    { type: 'equal', text: 'Paragraf dengan tab.' },
+  ]);
+  assert.deepEqual(strict.rows[1].newSpans, [
+    { type: 'insert', text: '    ' },
+    { type: 'equal', text: 'Paragraf dengan tab.' },
+  ]);
+
+  // 3. Double leading tab reduced to single tab — keeps 1 equal tab and marks 1 deleted tab
+  assert.equal(strict.rows[2].oldSpans?.some((s) => s.type === 'equal' && s.text.includes('\t')), true);
+  assert.equal(strict.rows[2].oldSpans?.some((s) => s.type === 'delete' && s.text === '\t'), true);
+
+  // 4. Mid-paragraph tab replaced by single space
+  assert.deepEqual(strict.rows[3].oldSpans, [
+    { type: 'equal', text: 'Nama:' },
+    { type: 'delete', text: '\t' },
+    { type: 'equal', text: 'Budi Santoso' },
+  ]);
+  assert.deepEqual(strict.rows[3].newSpans, [
+    { type: 'equal', text: 'Nama:' },
+    { type: 'insert', text: ' ' },
+    { type: 'equal', text: 'Budi Santoso' },
+  ]);
+
+  // When ignoreWhitespace is enabled, all 4 tab/space-only diffs are treated as equal
+  const ignored = computeDocumentDiff(oldBlocks, newBlocks, {
+    mode: 'text',
+    ignoreWhitespace: true,
+    ignoreCase: false,
+    ignoreSoftHyphen: false,
+  });
+  assert.equal(ignored.stats.totalChanges, 0);
+  assert.equal(ignored.stats.equalCount, 4);
+});
+
+

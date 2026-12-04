@@ -679,8 +679,11 @@ function patienceDiffRecursive(
   }
 }
 
-function tokenizeWords(text: string): string[] {
-  return text.match(/(\s+|[^\s\w\u00AD]+|[\w\u00AD]+)/g) ?? [];
+function tokenizeWords(text: string, ignoreWhitespace: boolean): string[] {
+  if (ignoreWhitespace) {
+    return text.match(/(\s+|[^\s\w\u00AD]+|[\w\u00AD]+)/g) ?? [];
+  }
+  return text.match(/(\t|\r?\n| +|[^\s\w\u00AD]+|[\w\u00AD]+)/g) ?? [];
 }
 
 function pushWordSpan(arr: WordSpan[], type: WordSpan['type'], text: string): void {
@@ -726,10 +729,14 @@ export function computeWordDiff(
   newText: string,
   options: Pick<DiffOptions, 'ignoreWhitespace' | 'ignoreCase' | 'ignoreSoftHyphen'>,
 ): { oldSpans: WordSpan[]; newSpans: WordSpan[]; unifiedSpans: WordSpan[]; similarity: number } {
-  const effectiveOld = options.ignoreSoftHyphen ? stripSoftHyphens(oldText) : oldText;
-  const effectiveNew = options.ignoreSoftHyphen ? stripSoftHyphens(newText) : newText;
-  const oldTokens = tokenizeWords(effectiveOld);
-  const newTokens = tokenizeWords(effectiveNew);
+  let effectiveOld = options.ignoreSoftHyphen ? stripSoftHyphens(oldText) : oldText;
+  let effectiveNew = options.ignoreSoftHyphen ? stripSoftHyphens(newText) : newText;
+  if (options.ignoreWhitespace) {
+    effectiveOld = effectiveOld.trim();
+    effectiveNew = effectiveNew.trim();
+  }
+  const oldTokens = tokenizeWords(effectiveOld, options.ignoreWhitespace);
+  const newTokens = tokenizeWords(effectiveNew, options.ignoreWhitespace);
 
   const normToken = (tok: string): string => {
     let t = tok;

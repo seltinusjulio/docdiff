@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-04
+
+### Ditambahkan
+- Add whitespace diff annotations to UI. (`a5c43a6`)
+
 ## [0.4.0] - 2026-12-04
 
 ### Ditambahkan

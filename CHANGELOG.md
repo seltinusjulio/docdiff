@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-04
+
+### Ditambahkan
+- **engine**: Implement detailed table content and style diffing. (`89e53df`)
+
 ## [0.5.0] - 2026-12-04
 
 ### Ditambahkan

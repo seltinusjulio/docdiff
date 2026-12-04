@@ -2,7 +2,8 @@
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import type { CompareMode, DiffRow, ViewMode } from '../types/diff';
+import type { CompareMode, DiffRow, DocBlock, ViewMode } from '../types/diff';
+import { computeDocumentDiff } from '../engine/diffAlgorithm';
 import { VirtualizedDiffViewport } from './VirtualizedDiffViewport';
 
 declare global {
@@ -488,5 +489,104 @@ describe('VirtualizedDiffViewport height measurement stability (React StrictMode
       container.querySelector<HTMLElement>('[data-diff-row="2"][data-diff-side="right"]')?.style
         .transform,
     ).toBe('translateY(186px)');
+  });
+
+  test('highlights table row, cell, word, whitespace/tab, and style diffs in Split and Unified views', () => {
+    const oldTable: DocBlock = {
+      id: 0,
+      kind: 'table',
+      text: 'Kolom | Nilai | Catatan\nBiaya | Rp 100 | Normal\nIndent | \tTeks | Tetap\nHapus | Lama | X',
+      tableRows: [
+        ['Kolom', 'Nilai', 'Catatan'],
+        ['Biaya', 'Rp 100', 'Normal'],
+        ['Indent', '\tTeks', 'Tetap'],
+        ['Hapus', 'Lama', 'X'],
+      ],
+      tableCellStyles: [
+        [{ bold: true }, { bold: true }, { bold: true }],
+        [{}, {}, { color: '#0F172A' }],
+        [{}, {}, {}],
+        [{}, {}, {}],
+      ],
+    };
+    const newTable: DocBlock = {
+      id: 0,
+      kind: 'table',
+      text: 'Kolom | Nilai | Catatan\nBiaya | Rp 250 | Normal\nIndent |    Teks | Tetap\nBaru | Tambah | Y',
+      tableRows: [
+        ['Kolom', 'Nilai', 'Catatan'],
+        ['Biaya', 'Rp 250', 'Normal'],
+        ['Indent', '   Teks', 'Tetap'],
+        ['Hapus', 'Lama', 'X'],
+        ['Baru', 'Tambah', 'Y'],
+      ],
+      tableCellStyles: [
+        [{ bold: true }, { bold: true }, { bold: true }],
+        [{}, {}, { bold: true, color: '#B91C1C' }],
+        [{}, {}, {}],
+        [{}, {}, {}],
+        [{}, {}, {}],
+      ],
+    };
+
+    const diff = computeDocumentDiff([oldTable], [newTable], {
+      mode: 'full',
+      ignoreWhitespace: false,
+      ignoreCase: false,
+      ignoreSoftHyphen: false,
+    });
+
+    // 1. Split View
+    renderViewport({ rows: diff.rows, viewMode: 'split', compareMode: 'full' });
+    act(() => {
+      flushAnimationFrames();
+    });
+
+    const leftTable = container.querySelector('[data-diff-side="left"] [data-testid="diff-table"]');
+    const rightTable = container.querySelector('[data-diff-side="right"] [data-testid="diff-table"]');
+    expect(leftTable?.getAttribute('data-table-mode')).toBe('old');
+    expect(rightTable?.getAttribute('data-table-mode')).toBe('new');
+
+    // Word-level <del> on left and <ins> on right inside modified cell
+    expect(leftTable?.querySelector('del')?.textContent).toContain('100');
+    expect(rightTable?.querySelector('ins')?.textContent).toContain('250');
+
+    // Tab vs space markers inside table cell
+    expect(leftTable?.querySelector('[data-ws-marker="tab"]')?.textContent).toContain('→ Tab');
+    expect(rightTable?.querySelectorAll('[data-ws-marker="space"]').length).toBe(3);
+    expect(rightTable?.querySelector('[data-testid="table-cell-ws-note"]')?.textContent).toContain(
+      'diganti spasi (1 tab → 3 spasi)',
+    );
+
+    // Style-only cell highlighted with Format note on right pane
+    expect(rightTable?.querySelector('[data-table-cell-diff="style-only"]')).not.toBeNull();
+    expect(rightTable?.querySelector('[data-testid="table-cell-style-note"]')?.textContent).toContain(
+      'Tebal, Warna',
+    );
+
+    // Added row is ghost placeholder on left and emerald insert row on right
+    expect(leftTable?.querySelector('[data-table-row-diff="insert"][data-table-row-ghost="true"]')).not.toBeNull();
+    expect(rightTable?.querySelector('[data-table-row-diff="insert"]')?.textContent).toContain('Tambah');
+
+    // Summary shown on right pane
+    expect(container.querySelector('[data-testid="table-diff-summary"]')?.textContent).toContain(
+      '1 baris ditambah',
+    );
+
+    // 2. Unified View
+    renderViewport({ rows: diff.rows, viewMode: 'unified', compareMode: 'full' });
+    act(() => {
+      flushAnimationFrames();
+    });
+
+    const unifiedTable = container.querySelector('[data-testid="diff-table"]');
+    expect(unifiedTable?.getAttribute('data-table-mode')).toBe('unified');
+    expect(unifiedTable?.querySelector('del')?.textContent).toContain('100');
+    expect(unifiedTable?.querySelector('ins')?.textContent).toContain('250');
+    expect(unifiedTable?.querySelector('[data-ws-marker="tab"]')).not.toBeNull();
+    expect(unifiedTable?.querySelector('[data-table-cell-diff="style-only"]')).not.toBeNull();
+    expect(unifiedTable?.querySelector('[data-table-row-diff="insert"]')?.textContent).toContain(
+      'Tambah',
+    );
   });
 });

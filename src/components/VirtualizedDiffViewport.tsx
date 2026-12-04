@@ -16,6 +16,8 @@ import type {
   DocBlock,
   DocImage,
   DocRun,
+  TableCellDiff,
+  TableDiff,
   ViewMode,
   WordSpan,
 } from '../types/diff';
@@ -260,42 +262,372 @@ function renderDocRuns(
   ));
 }
 
+function formatTableDiffSummary(tableDiff: TableDiff, showStyleVisuals: boolean): string | null {
+  const parts: string[] = [];
+  if (tableDiff.stats.addedRows > 0) parts.push(`${tableDiff.stats.addedRows} baris ditambah`);
+  if (tableDiff.stats.removedRows > 0) parts.push(`${tableDiff.stats.removedRows} baris dihapus`);
+  if (tableDiff.stats.modifiedCells > 0) parts.push(`${tableDiff.stats.modifiedCells} sel diubah`);
+  if (showStyleVisuals && tableDiff.stats.styleChangedCells > 0) {
+    parts.push(`${tableDiff.stats.styleChangedCells} sel format berubah`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+function renderTableDiffCellContent(
+  cell: TableCellDiff,
+  diffMode: 'old' | 'new' | 'unified',
+  showStyleVisuals: boolean,
+  searchQuery: string,
+): {
+  tdClass: string;
+  inlineStyle: React.CSSProperties | undefined;
+  content: React.ReactNode;
+  title?: string;
+} {
+  if (cell.type === 'modify') {
+    const activeStyle = diffMode === 'old' ? cell.oldStyle : (cell.newStyle ?? cell.oldStyle);
+    const spans =
+      diffMode === 'old'
+        ? cell.oldSpans
+        : diffMode === 'new'
+          ? cell.newSpans
+          : cell.unifiedSpans;
+    const bg =
+      diffMode === 'old'
+        ? 'bg-rose-50/85'
+        : diffMode === 'new'
+          ? 'bg-emerald-50/85'
+          : 'bg-amber-50/60';
+    const cellWsNote =
+      diffMode !== 'old' && cell.hasWhitespaceDiff
+        ? describeWhitespaceDiffNote(cell.oldSpans, cell.newSpans)
+        : null;
+    const showCellStyleNote =
+      diffMode !== 'old' && showStyleVisuals && cell.styleChanges && cell.styleChanges.length > 0;
+
+    return {
+      tdClass: `${bg} ${blockStyleClasses(activeStyle, showStyleVisuals)}`,
+      inlineStyle: buildBlockInlineStyle(activeStyle, showStyleVisuals, true),
+      title: showCellStyleNote ? `Format berubah: ${cell.styleChanges!.join(', ')}` : undefined,
+      content: (
+        <>
+          <span>
+            {spans
+              ? renderSpans(spans, searchQuery, diffMode, Boolean(cell.hasWhitespaceDiff))
+              : highlightSearch(
+                  (diffMode === 'old' ? cell.oldText : cell.newText) ?? '',
+                  searchQuery,
+                )}
+          </span>
+          {cellWsNote && (
+            <span
+              data-testid="table-cell-ws-note"
+              className="mt-0.5 block font-sans text-[10px] font-normal leading-snug text-sky-800"
+            >
+              {cellWsNote}
+            </span>
+          )}
+          {showCellStyleNote && (
+            <span
+              data-testid="table-cell-style-note"
+              className="mt-0.5 block font-sans text-[10px] font-normal leading-snug text-amber-800"
+            >
+              Format: {cell.styleChanges!.join(', ')}
+            </span>
+          )}
+        </>
+      ),
+    };
+  }
+
+  if (cell.type === 'delete') {
+    if (diffMode === 'new') {
+      return {
+        tdClass: 'bg-slate-50/80 text-slate-300 select-none',
+        inlineStyle: undefined,
+        content: '—',
+      };
+    }
+    return {
+      tdClass: `bg-rose-100/75 text-rose-950 line-through decoration-rose-600/60 ${blockStyleClasses(cell.oldStyle, showStyleVisuals)}`,
+      inlineStyle: buildBlockInlineStyle(cell.oldStyle, showStyleVisuals, false),
+      content: highlightSearch(cell.oldText ?? '', searchQuery),
+    };
+  }
+
+  if (cell.type === 'insert') {
+    if (diffMode === 'old') {
+      return {
+        tdClass: 'bg-slate-50/80 text-slate-300 select-none',
+        inlineStyle: undefined,
+        content: '—',
+      };
+    }
+    return {
+      tdClass: `bg-emerald-100/75 text-emerald-950 ${blockStyleClasses(cell.newStyle, showStyleVisuals)}`,
+      inlineStyle: buildBlockInlineStyle(cell.newStyle, showStyleVisuals, false),
+      content: highlightSearch(cell.newText ?? '', searchQuery),
+    };
+  }
+
+  if (cell.type === 'style-only') {
+    const activeStyle = diffMode === 'old' ? cell.oldStyle : (cell.newStyle ?? cell.oldStyle);
+    const text = (diffMode === 'old' ? cell.oldText : cell.newText) ?? '';
+    const styleLabel = cell.styleChanges?.join(', ');
+    if (!showStyleVisuals) {
+      return {
+        tdClass: '',
+        inlineStyle: undefined,
+        content: highlightSearch(text, searchQuery),
+      };
+    }
+    return {
+      tdClass: `bg-amber-50/85 ring-1 ring-inset ring-amber-300/80 ${blockStyleClasses(activeStyle, true)}`,
+      inlineStyle: buildBlockInlineStyle(activeStyle, true, true),
+      title: styleLabel ? `Format berubah: ${styleLabel}` : undefined,
+      content: (
+        <>
+          <span>{highlightSearch(text, searchQuery)}</span>
+          {diffMode !== 'old' && styleLabel && (
+            <span
+              data-testid="table-cell-style-note"
+              className="mt-0.5 block font-sans text-[10px] font-normal leading-snug text-amber-800"
+            >
+              Format: {styleLabel}
+            </span>
+          )}
+        </>
+      ),
+    };
+  }
+
+  // cell.type === 'equal'
+  const activeStyle = diffMode === 'old' ? cell.oldStyle : (cell.newStyle ?? cell.oldStyle);
+  const text = (diffMode === 'old' ? cell.oldText : cell.newText) ?? '';
+  return {
+    tdClass: blockStyleClasses(activeStyle, showStyleVisuals),
+    inlineStyle: buildBlockInlineStyle(activeStyle, showStyleVisuals, true),
+    content: highlightSearch(text, searchQuery),
+  };
+}
+
 const BlockTable: React.FC<{
   rows: string[][];
   cellStyles?: Array<Array<BlockStyle | undefined>>;
+  tableDiff?: TableDiff;
+  diffMode?: 'old' | 'new' | 'unified';
+  wholeTableType?: 'insert' | 'delete';
   showStyleVisuals: boolean;
   searchQuery: string;
-}> = ({ rows, cellStyles, showStyleVisuals, searchQuery }) => (
-  <div className="overflow-x-auto rounded border border-slate-200/90 bg-white/80">
-    <table className="w-full border-collapse text-left text-xs">
-      <tbody>
-        {rows.map((cells, rIdx) => (
-          <tr
-            key={rIdx}
-            className={
-              rIdx === 0
-                ? 'bg-slate-100/90 font-semibold text-slate-900'
-                : 'border-t border-slate-200/80'
-            }
+}> = ({
+  rows,
+  cellStyles,
+  tableDiff,
+  diffMode,
+  wholeTableType,
+  showStyleVisuals,
+  searchQuery,
+}) => {
+  if (tableDiff && diffMode) {
+    const summary =
+      diffMode !== 'old' ? formatTableDiffSummary(tableDiff, showStyleVisuals) : null;
+
+    return (
+      <div className="space-y-1">
+        <div
+          data-testid="diff-table"
+          data-table-mode={diffMode}
+          className="overflow-x-auto rounded border border-slate-200/90 bg-white/90"
+        >
+          <table className="w-full border-collapse text-left text-xs">
+            <tbody>
+              {tableDiff.rows.map((tRow, rIdx) => {
+                const isGhostRow =
+                  (diffMode === 'old' && tRow.type === 'insert') ||
+                  (diffMode === 'new' && tRow.type === 'delete');
+
+                const rowGutter = isGhostRow
+                  ? { sym: '', cls: 'text-slate-300', label: '' }
+                  : tRow.type === 'delete'
+                    ? { sym: '−', cls: 'text-rose-700', label: 'Baris tabel dihapus' }
+                    : tRow.type === 'insert'
+                      ? { sym: '+', cls: 'text-emerald-700', label: 'Baris tabel ditambahkan' }
+                      : tRow.type === 'modify'
+                        ? { sym: '~', cls: 'text-amber-700', label: 'Baris tabel diubah' }
+                        : { sym: '', cls: 'text-slate-300', label: 'Baris tabel sama' };
+
+                const rowCls = isGhostRow
+                  ? 'border-t border-slate-200/80 bg-slate-50/75 text-slate-300 first:border-t-0'
+                  : tRow.type === 'delete'
+                    ? 'border-t border-rose-200/80 bg-rose-50/90 first:border-t-0'
+                    : tRow.type === 'insert'
+                      ? 'border-t border-emerald-200/80 bg-emerald-50/90 first:border-t-0'
+                      : rIdx === 0
+                        ? 'bg-slate-100/90 font-semibold text-slate-900'
+                        : 'border-t border-slate-200/80';
+
+                return (
+                  <tr
+                    key={rIdx}
+                    data-table-row-diff={tRow.type}
+                    data-table-row-ghost={isGhostRow ? 'true' : undefined}
+                    className={rowCls}
+                  >
+                    <td
+                      aria-label={rowGutter.label || undefined}
+                      title={rowGutter.label || undefined}
+                      className={`w-6 border-r border-slate-200/70 px-1.5 py-1.5 text-center align-top font-mono text-[11px] font-semibold select-none ${rowGutter.cls}`}
+                    >
+                      {rowGutter.sym}
+                    </td>
+                    {tRow.cells.map((cell, cIdx) => {
+                      if (isGhostRow) {
+                        return (
+                          <td
+                            key={cIdx}
+                            data-table-cell-diff={cell.type}
+                            className="border-r border-slate-200/70 px-2.5 py-1.5 last:border-r-0 align-top text-slate-300 select-none"
+                          >
+                            —
+                          </td>
+                        );
+                      }
+
+                      if (tRow.type === 'delete') {
+                        return (
+                          <td
+                            key={cIdx}
+                            data-table-cell-diff="delete"
+                            className={`border-r border-rose-200/70 px-2.5 py-1.5 last:border-r-0 align-top whitespace-pre-wrap [tab-size:4] text-rose-950 line-through decoration-rose-600/60 ${blockStyleClasses(cell.oldStyle, showStyleVisuals)}`}
+                            style={buildBlockInlineStyle(cell.oldStyle, showStyleVisuals, false)}
+                          >
+                            {highlightSearch(cell.oldText ?? '', searchQuery)}
+                          </td>
+                        );
+                      }
+
+                      if (tRow.type === 'insert') {
+                        return (
+                          <td
+                            key={cIdx}
+                            data-table-cell-diff="insert"
+                            className={`border-r border-emerald-200/70 px-2.5 py-1.5 last:border-r-0 align-top whitespace-pre-wrap [tab-size:4] text-emerald-950 ${blockStyleClasses(cell.newStyle, showStyleVisuals)}`}
+                            style={buildBlockInlineStyle(cell.newStyle, showStyleVisuals, false)}
+                          >
+                            {highlightSearch(cell.newText ?? '', searchQuery)}
+                          </td>
+                        );
+                      }
+
+                      const rendered = renderTableDiffCellContent(
+                        cell,
+                        diffMode,
+                        showStyleVisuals,
+                        searchQuery,
+                      );
+                      return (
+                        <td
+                          key={cIdx}
+                          data-table-cell-diff={cell.type}
+                          title={rendered.title}
+                          className={`border-r border-slate-200/70 px-2.5 py-1.5 last:border-r-0 align-top whitespace-pre-wrap [tab-size:4] ${rendered.tdClass}`}
+                          style={rendered.inlineStyle}
+                        >
+                          {rendered.content}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {summary && (
+          <p
+            data-testid="table-diff-summary"
+            className="text-[11px] leading-snug text-slate-600"
           >
-            {cells.map((cell, cIdx) => {
-              const cellStyle = cellStyles?.[rIdx]?.[cIdx];
-              return (
+            <span className="font-medium text-slate-700">Ringkasan tabel:</span> {summary}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  const isWholeDel = wholeTableType === 'delete';
+  const isWholeIns = wholeTableType === 'insert';
+
+  return (
+    <div
+      data-testid="diff-table"
+      data-table-whole={wholeTableType}
+      className={`overflow-x-auto rounded border ${
+        isWholeDel
+          ? 'border-rose-200 bg-rose-50/70'
+          : isWholeIns
+            ? 'border-emerald-200 bg-emerald-50/70'
+            : 'border-slate-200/90 bg-white/80'
+      }`}
+    >
+      <table className="w-full border-collapse text-left text-xs">
+        <tbody>
+          {rows.map((cells, rIdx) => (
+            <tr
+              key={rIdx}
+              data-table-row-diff={wholeTableType ?? 'equal'}
+              className={
+                isWholeDel
+                  ? 'border-t border-rose-200/70 first:border-t-0 text-rose-950'
+                  : isWholeIns
+                    ? 'border-t border-emerald-200/70 first:border-t-0 text-emerald-950'
+                    : rIdx === 0
+                      ? 'bg-slate-100/90 font-semibold text-slate-900'
+                      : 'border-t border-slate-200/80'
+              }
+            >
+              {(isWholeDel || isWholeIns) && (
                 <td
-                  key={cIdx}
-                  className={`border-r border-slate-200/70 px-2.5 py-1.5 last:border-r-0 align-top whitespace-pre-wrap [tab-size:4] ${blockStyleClasses(cellStyle, showStyleVisuals)}`}
-                  style={buildBlockInlineStyle(cellStyle, showStyleVisuals, true)}
+                  aria-hidden="true"
+                  className={`w-6 border-r px-1.5 py-1.5 text-center align-top font-mono text-[11px] font-semibold select-none ${
+                    isWholeDel
+                      ? 'border-rose-200/70 text-rose-700'
+                      : 'border-emerald-200/70 text-emerald-700'
+                  }`}
                 >
-                  {highlightSearch(cell, searchQuery)}
+                  {isWholeDel ? '−' : '+'}
                 </td>
-              );
-            })}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  </div>
-);
+              )}
+              {cells.map((cell, cIdx) => {
+                const cellStyle = cellStyles?.[rIdx]?.[cIdx];
+                return (
+                  <td
+                    key={cIdx}
+                    data-table-cell-diff={wholeTableType ?? 'equal'}
+                    className={`border-r px-2.5 py-1.5 last:border-r-0 align-top whitespace-pre-wrap [tab-size:4] ${
+                      isWholeDel
+                        ? 'border-rose-200/70 line-through decoration-rose-600/60'
+                        : isWholeIns
+                          ? 'border-emerald-200/70'
+                          : 'border-slate-200/70'
+                    } ${blockStyleClasses(cellStyle, showStyleVisuals)}`}
+                    style={buildBlockInlineStyle(
+                      cellStyle,
+                      showStyleVisuals,
+                      !isWholeDel && !isWholeIns,
+                    )}
+                  >
+                    {highlightSearch(cell, searchQuery)}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
 
 function blockAlignClasses(style: BlockStyle | undefined, enabled: boolean): string {
   if (!enabled || !style) return '';
@@ -445,9 +777,9 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
     const showStyleVisuals = compareMode === 'full';
     const styleCls = blockStyleClasses(block?.style, showStyleVisuals);
     const hasWsDiff =
-      row.type === 'modify' && hasWhitespaceOrTabDiff(row.oldSpans, row.newSpans);
+      row.type === 'modify' && !row.tableDiff && hasWhitespaceOrTabDiff(row.oldSpans, row.newSpans);
     const wsNote =
-      !isLeft && row.type === 'modify'
+      !isLeft && row.type === 'modify' && !row.tableDiff
         ? describeWhitespaceDiffNote(row.oldSpans, row.newSpans)
         : null;
 
@@ -517,6 +849,15 @@ const SplitPaneRow: React.FC<SplitPaneRowProps> = React.memo(
                 <BlockTable
                   rows={block.tableRows}
                   cellStyles={block.tableCellStyles}
+                  tableDiff={row.type === 'modify' ? row.tableDiff : undefined}
+                  diffMode={row.type === 'modify' && row.tableDiff ? (isLeft ? 'old' : 'new') : undefined}
+                  wholeTableType={
+                    isLeft && row.type === 'delete'
+                      ? 'delete'
+                      : !isLeft && row.type === 'insert'
+                        ? 'insert'
+                        : undefined
+                  }
                   showStyleVisuals={showStyleVisuals}
                   searchQuery={searchQuery}
                 />
@@ -646,9 +987,11 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
 
     const showStyleVisuals = compareMode === 'full';
     const hasWsDiff =
-      row.type === 'modify' && hasWhitespaceOrTabDiff(row.oldSpans, row.newSpans);
+      row.type === 'modify' && !row.tableDiff && hasWhitespaceOrTabDiff(row.oldSpans, row.newSpans);
     const wsNote =
-      row.type === 'modify' ? describeWhitespaceDiffNote(row.oldSpans, row.newSpans) : null;
+      row.type === 'modify' && !row.tableDiff
+        ? describeWhitespaceDiffNote(row.oldSpans, row.newSpans)
+        : null;
     const activeRing = isActiveSearchMatch
       ? 'ring-2 ring-inset ring-amber-500/80 z-10'
       : isActive
@@ -717,30 +1060,26 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                   )}
                 </div>
               ) : primaryBlock?.kind === 'table' && primaryBlock.tableRows ? (
-                <div className="space-y-2">
-                  {row.type === 'modify' && row.oldBlock?.tableRows && (
-                    <div>
-                      <p className="mb-1 text-[11px] font-medium text-rose-700">Tabel Sebelumnya:</p>
-                      <BlockTable
-                        rows={row.oldBlock.tableRows}
-                        cellStyles={row.oldBlock.tableCellStyles}
-                        showStyleVisuals={showStyleVisuals}
-                        searchQuery={searchQuery}
-                      />
-                    </div>
-                  )}
-                  <div>
-                    {row.type === 'modify' && (
-                      <p className="mb-1 text-[11px] font-medium text-emerald-700">Tabel Revisi:</p>
-                    )}
-                    <BlockTable
-                      rows={primaryBlock.tableRows}
-                      cellStyles={primaryBlock.tableCellStyles}
-                      showStyleVisuals={showStyleVisuals}
-                      searchQuery={searchQuery}
-                    />
-                  </div>
-                </div>
+                row.type === 'modify' && row.tableDiff ? (
+                  <BlockTable
+                    rows={primaryBlock.tableRows}
+                    cellStyles={primaryBlock.tableCellStyles}
+                    tableDiff={row.tableDiff}
+                    diffMode="unified"
+                    showStyleVisuals={showStyleVisuals}
+                    searchQuery={searchQuery}
+                  />
+                ) : (
+                  <BlockTable
+                    rows={primaryBlock.tableRows}
+                    cellStyles={primaryBlock.tableCellStyles}
+                    wholeTableType={
+                      row.type === 'delete' ? 'delete' : row.type === 'insert' ? 'insert' : undefined
+                    }
+                    showStyleVisuals={showStyleVisuals}
+                    searchQuery={searchQuery}
+                  />
+                )
               ) : row.type === 'modify' && row.unifiedSpans ? (
                 <p
                   className={`whitespace-pre-wrap [tab-size:4] ${blockStyleClasses(primaryBlock?.style, showStyleVisuals)}`}
@@ -842,6 +1181,9 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                 <BlockTable
                   rows={row.oldBlock.tableRows}
                   cellStyles={row.oldBlock.tableCellStyles}
+                  tableDiff={row.type === 'modify' ? row.tableDiff : undefined}
+                  diffMode={row.type === 'modify' && row.tableDiff ? 'old' : undefined}
+                  wholeTableType={row.type === 'delete' ? 'delete' : undefined}
                   showStyleVisuals={showStyleVisuals}
                   searchQuery={searchQuery}
                 />
@@ -897,6 +1239,9 @@ const SingleStreamRow: React.FC<SingleStreamRowProps> = React.memo(
                 <BlockTable
                   rows={row.newBlock.tableRows}
                   cellStyles={row.newBlock.tableCellStyles}
+                  tableDiff={row.type === 'modify' ? row.tableDiff : undefined}
+                  diffMode={row.type === 'modify' && row.tableDiff ? 'new' : undefined}
+                  wholeTableType={row.type === 'insert' ? 'insert' : undefined}
                   showStyleVisuals={showStyleVisuals}
                   searchQuery={searchQuery}
                 />

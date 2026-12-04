@@ -90,6 +90,42 @@ export interface WordSpan {
 
 export type DiffRowType = 'equal' | 'insert' | 'delete' | 'modify';
 
+export type TableCellDiffType = 'equal' | 'insert' | 'delete' | 'modify' | 'style-only';
+
+export interface TableCellDiff {
+  type: TableCellDiffType;
+  oldText?: string;
+  newText?: string;
+  oldStyle?: BlockStyle;
+  newStyle?: BlockStyle;
+  oldSpans?: WordSpan[];
+  newSpans?: WordSpan[];
+  unifiedSpans?: WordSpan[];
+  /** Human-readable formatting differences for this cell when compareMode === 'full' */
+  styleChanges?: string[];
+  /** True when cell text contains changed spaces or tabs */
+  hasWhitespaceDiff?: boolean;
+}
+
+export interface TableDiffRow {
+  type: DiffRowType;
+  oldRowIndex?: number;
+  newRowIndex?: number;
+  cells: TableCellDiff[];
+}
+
+export interface TableDiff {
+  columnCount: number;
+  rows: TableDiffRow[];
+  stats: {
+    addedRows: number;
+    removedRows: number;
+    modifiedRows: number;
+    modifiedCells: number;
+    styleChangedCells: number;
+  };
+}
+
 export interface DiffRow {
   id: number;
   type: DiffRowType;
@@ -102,6 +138,8 @@ export interface DiffRow {
   newSpans?: WordSpan[];
   /** Unified inline spans combining equal, delete, and insert */
   unifiedSpans?: WordSpan[];
+  /** Structured row/cell/word/style diff for modified tables */
+  tableDiff?: TableDiff;
   /** Human-readable formatting/image change notes when compareMode === 'full' */
   styleChanges?: string[];
   /** True when text is unchanged and only formatting/style changed */

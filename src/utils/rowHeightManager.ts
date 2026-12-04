@@ -45,6 +45,7 @@ export function estimateRowHeight(row: DiffRow, viewMode: ViewMode): number {
   const isTable = row.oldBlock?.kind === 'table' || row.newBlock?.kind === 'table';
   if (isTable) {
     const tableRowCount = Math.max(
+      row.tableDiff?.rows.length ?? 0,
       row.oldBlock?.tableRows?.length ?? 0,
       row.newBlock?.tableRows?.length ?? 0,
     );

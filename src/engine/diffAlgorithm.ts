@@ -7,8 +7,12 @@ import type {
   DiffStats,
   DocBlock,
   DocRun,
+  TableCellDiff,
+  TableDiff,
+  TableDiffRow,
   WordSpan,
 } from '../types/diff';
+import { hasWhitespaceOrTabDiff } from '../utils/whitespaceDiff';
 
 /**
  * Deterministic 32-bit FNV-1a hash (mirrors Rust core) for O(1) paragraph comparison
@@ -209,6 +213,28 @@ function describeInlineRunStyleChanges(
   return out;
 }
 
+export function describeSingleCellStyleChanges(
+  oldStyle?: BlockStyle,
+  newStyle?: BlockStyle,
+): string[] {
+  const a = oldStyle ?? {};
+  const b = newStyle ?? {};
+  const changed: string[] = [];
+
+  if (Boolean(a.bold) !== Boolean(b.bold)) changed.push('Tebal');
+  if (Boolean(a.italic) !== Boolean(b.italic)) changed.push('Miring');
+  if (Boolean(a.underline) !== Boolean(b.underline)) changed.push('Garis bawah');
+  if (Boolean(a.strike) !== Boolean(b.strike)) changed.push('Coret');
+  if ((a.fontSizePt ?? null) !== (b.fontSizePt ?? null)) changed.push('Ukuran');
+  if ((a.color ?? null) !== (b.color ?? null)) changed.push('Warna');
+  if ((a.highlight ?? null) !== (b.highlight ?? null)) changed.push('Sorotan');
+  if ((a.align ?? null) !== (b.align ?? null)) changed.push('Perataan');
+  if ((a.fontFamily ?? null) !== (b.fontFamily ?? null)) changed.push('Font');
+  if ((a.styleName ?? null) !== (b.styleName ?? null)) changed.push('Gaya');
+
+  return changed;
+}
+
 function describeTableCellStyleChanges(oldBlock: DocBlock, newBlock: DocBlock): string | null {
   if (oldBlock.kind !== 'table' || newBlock.kind !== 'table') return null;
   if (!oldBlock.tableCellStyles && !newBlock.tableCellStyles) return null;
@@ -226,52 +252,11 @@ function describeTableCellStyleChanges(oldBlock: DocBlock, newBlock: DocBlock): 
     const colCount = Math.max(oldRow.length, newRow.length);
 
     for (let c = 0; c < colCount; c++) {
-      const a = oldRow[c] ?? {};
-      const b = newRow[c] ?? {};
-      let cellChanged = false;
-
-      if (Boolean(a.bold) !== Boolean(b.bold)) {
-        changedProps.add('Tebal');
-        cellChanged = true;
+      const cellDiff = describeSingleCellStyleChanges(oldRow[c], newRow[c]);
+      if (cellDiff.length > 0) {
+        changedCells++;
+        for (const prop of cellDiff) changedProps.add(prop);
       }
-      if (Boolean(a.italic) !== Boolean(b.italic)) {
-        changedProps.add('Miring');
-        cellChanged = true;
-      }
-      if (Boolean(a.underline) !== Boolean(b.underline)) {
-        changedProps.add('Garis bawah');
-        cellChanged = true;
-      }
-      if (Boolean(a.strike) !== Boolean(b.strike)) {
-        changedProps.add('Coret');
-        cellChanged = true;
-      }
-      if ((a.fontSizePt ?? null) !== (b.fontSizePt ?? null)) {
-        changedProps.add('Ukuran');
-        cellChanged = true;
-      }
-      if ((a.color ?? null) !== (b.color ?? null)) {
-        changedProps.add('Warna');
-        cellChanged = true;
-      }
-      if ((a.highlight ?? null) !== (b.highlight ?? null)) {
-        changedProps.add('Sorotan');
-        cellChanged = true;
-      }
-      if ((a.align ?? null) !== (b.align ?? null)) {
-        changedProps.add('Perataan');
-        cellChanged = true;
-      }
-      if ((a.fontFamily ?? null) !== (b.fontFamily ?? null)) {
-        changedProps.add('Font');
-        cellChanged = true;
-      }
-      if ((a.styleName ?? null) !== (b.styleName ?? null)) {
-        changedProps.add('Gaya');
-        cellChanged = true;
-      }
-
-      if (cellChanged) changedCells++;
     }
   }
 
@@ -837,6 +822,313 @@ function sanitizeBlockForOptions(block: DocBlock, options: DiffOptions): DocBloc
   };
 }
 
+function buildDeletedTableRow(
+  oldCells: string[],
+  oldStyles: Array<BlockStyle | undefined>,
+  oldRowIndex: number,
+  columnCount: number,
+): TableDiffRow {
+  const cells: TableCellDiff[] = [];
+  for (let c = 0; c < columnCount; c++) {
+    cells.push({
+      type: 'delete',
+      oldText: c < oldCells.length ? oldCells[c] : '',
+      oldStyle: oldStyles[c],
+    });
+  }
+  return { type: 'delete', oldRowIndex, cells };
+}
+
+function buildInsertedTableRow(
+  newCells: string[],
+  newStyles: Array<BlockStyle | undefined>,
+  newRowIndex: number,
+  columnCount: number,
+): TableDiffRow {
+  const cells: TableCellDiff[] = [];
+  for (let c = 0; c < columnCount; c++) {
+    cells.push({
+      type: 'insert',
+      newText: c < newCells.length ? newCells[c] : '',
+      newStyle: newStyles[c],
+    });
+  }
+  return { type: 'insert', newRowIndex, cells };
+}
+
+function compareTableRowCells(
+  oldCells: string[],
+  newCells: string[],
+  oldStyles: Array<BlockStyle | undefined>,
+  newStyles: Array<BlockStyle | undefined>,
+  columnCount: number,
+  options: DiffOptions,
+): {
+  cells: TableCellDiff[];
+  hasAnyChange: boolean;
+  modifiedCells: number;
+  styleChangedCells: number;
+} {
+  const isFullMode = options.mode === 'full';
+  const cells: TableCellDiff[] = [];
+  let hasAnyChange = false;
+  let modifiedCells = 0;
+  let styleChangedCells = 0;
+
+  for (let c = 0; c < columnCount; c++) {
+    const hasOld = c < oldCells.length;
+    const hasNew = c < newCells.length;
+    const oldStyle = oldStyles[c];
+    const newStyle = newStyles[c];
+
+    if (!hasOld && hasNew) {
+      hasAnyChange = true;
+      modifiedCells++;
+      cells.push({
+        type: 'insert',
+        newText: newCells[c],
+        newStyle,
+      });
+      continue;
+    }
+
+    if (hasOld && !hasNew) {
+      hasAnyChange = true;
+      modifiedCells++;
+      cells.push({
+        type: 'delete',
+        oldText: oldCells[c],
+        oldStyle,
+      });
+      continue;
+    }
+
+    const oldText = oldCells[c] ?? '';
+    const newText = newCells[c] ?? '';
+    const styleChanges = isFullMode ? describeSingleCellStyleChanges(oldStyle, newStyle) : [];
+    const sameText = normalizeText(oldText, options) === normalizeText(newText, options);
+
+    if (sameText) {
+      if (styleChanges.length > 0) {
+        hasAnyChange = true;
+        styleChangedCells++;
+        cells.push({
+          type: 'style-only',
+          oldText,
+          newText,
+          oldStyle,
+          newStyle,
+          styleChanges,
+        });
+      } else {
+        cells.push({
+          type: 'equal',
+          oldText,
+          newText,
+          oldStyle,
+          newStyle,
+        });
+      }
+      continue;
+    }
+
+    const wordDiff = computeWordDiff(oldText, newText, options);
+    const wsDiff = hasWhitespaceOrTabDiff(wordDiff.oldSpans, wordDiff.newSpans);
+    hasAnyChange = true;
+    modifiedCells++;
+    if (styleChanges.length > 0) styleChangedCells++;
+
+    cells.push({
+      type: 'modify',
+      oldText,
+      newText,
+      oldStyle,
+      newStyle,
+      oldSpans: wordDiff.oldSpans,
+      newSpans: wordDiff.newSpans,
+      unifiedSpans: wordDiff.unifiedSpans,
+      styleChanges: styleChanges.length > 0 ? styleChanges : undefined,
+      hasWhitespaceDiff: wsDiff || undefined,
+    });
+  }
+
+  return { cells, hasAnyChange, modifiedCells, styleChangedCells };
+}
+
+function shouldPairTableRows(
+  oldCells: string[],
+  newCells: string[],
+  delsLen: number,
+  insLen: number,
+  options: DiffOptions,
+): boolean {
+  if (delsLen === 1 && insLen === 1) return true;
+  const minCols = Math.min(oldCells.length, newCells.length);
+  for (let c = 0; c < minCols; c++) {
+    const a = normalizeText(oldCells[c], options);
+    const b = normalizeText(newCells[c], options);
+    if (a.length > 0 && a === b) return true;
+  }
+  return quickWordSimilarity(oldCells.join(' '), newCells.join(' ')) >= 0.2;
+}
+
+/**
+ * Computes structured row-by-row, cell-by-cell, word-by-word, whitespace/tab, and cell-style
+ * differences between two DOCX tables.
+ */
+export function computeTableDiff(
+  oldBlock: DocBlock,
+  newBlock: DocBlock,
+  options: DiffOptions = {
+    mode: 'text',
+    ignoreWhitespace: false,
+    ignoreCase: false,
+    ignoreSoftHyphen: false,
+  },
+): TableDiff {
+  const oldRows = oldBlock.tableRows ?? [];
+  const newRows = newBlock.tableRows ?? [];
+  const oldStyles = oldBlock.tableCellStyles ?? [];
+  const newStyles = newBlock.tableCellStyles ?? [];
+
+  let columnCount = 1;
+  for (const r of oldRows) if (r.length > columnCount) columnCount = r.length;
+  for (const r of newRows) if (r.length > columnCount) columnCount = r.length;
+
+  const oldKeys = oldRows.map((row) => row.map((c) => normalizeText(c, options)).join('\u001F'));
+  const newKeys = newRows.map((row) => row.map((c) => normalizeText(c, options)).join('\u001F'));
+
+  const oldHashes = new Uint32Array(oldKeys.length);
+  const newHashes = new Uint32Array(newKeys.length);
+  for (let i = 0; i < oldKeys.length; i++) oldHashes[i] = fnv1aHash(oldKeys[i]);
+  for (let j = 0; j < newKeys.length; j++) newHashes[j] = fnv1aHash(newKeys[j]);
+
+  const rawOps: RawOp[] = [];
+  patienceDiffRecursive(
+    oldKeys,
+    newKeys,
+    oldHashes,
+    newHashes,
+    0,
+    oldKeys.length,
+    0,
+    newKeys.length,
+    rawOps,
+  );
+
+  const diffRows: TableDiffRow[] = [];
+  let addedRows = 0;
+  let removedRows = 0;
+  let modifiedRows = 0;
+  let modifiedCells = 0;
+  let styleChangedCells = 0;
+
+  let idx = 0;
+  while (idx < rawOps.length) {
+    const op = rawOps[idx];
+    if (op.type === 'equal') {
+      const res = compareTableRowCells(
+        oldRows[op.oldIdx],
+        newRows[op.newIdx],
+        oldStyles[op.oldIdx] ?? [],
+        newStyles[op.newIdx] ?? [],
+        columnCount,
+        options,
+      );
+      if (res.hasAnyChange) {
+        modifiedRows++;
+        modifiedCells += res.modifiedCells;
+        styleChangedCells += res.styleChangedCells;
+        diffRows.push({
+          type: 'modify',
+          oldRowIndex: op.oldIdx,
+          newRowIndex: op.newIdx,
+          cells: res.cells,
+        });
+      } else {
+        diffRows.push({
+          type: 'equal',
+          oldRowIndex: op.oldIdx,
+          newRowIndex: op.newIdx,
+          cells: res.cells,
+        });
+      }
+      idx++;
+      continue;
+    }
+
+    const dels: number[] = [];
+    const ins: number[] = [];
+    while (idx < rawOps.length && rawOps[idx].type !== 'equal') {
+      if (rawOps[idx].type === 'delete') dels.push(rawOps[idx].oldIdx);
+      else ins.push(rawOps[idx].newIdx);
+      idx++;
+    }
+
+    const pairCount = Math.min(dels.length, ins.length);
+    for (let k = 0; k < pairCount; k++) {
+      const oldIdx = dels[k];
+      const newIdx = ins[k];
+      if (shouldPairTableRows(oldRows[oldIdx], newRows[newIdx], dels.length, ins.length, options)) {
+        const res = compareTableRowCells(
+          oldRows[oldIdx],
+          newRows[newIdx],
+          oldStyles[oldIdx] ?? [],
+          newStyles[newIdx] ?? [],
+          columnCount,
+          options,
+        );
+        modifiedRows++;
+        modifiedCells += res.modifiedCells;
+        styleChangedCells += res.styleChangedCells;
+        diffRows.push({
+          type: 'modify',
+          oldRowIndex: oldIdx,
+          newRowIndex: newIdx,
+          cells: res.cells,
+        });
+      } else {
+        removedRows++;
+        diffRows.push(
+          buildDeletedTableRow(oldRows[oldIdx], oldStyles[oldIdx] ?? [], oldIdx, columnCount),
+        );
+        addedRows++;
+        diffRows.push(
+          buildInsertedTableRow(newRows[newIdx], newStyles[newIdx] ?? [], newIdx, columnCount),
+        );
+      }
+    }
+
+    for (let k = pairCount; k < dels.length; k++) {
+      const oldIdx = dels[k];
+      removedRows++;
+      diffRows.push(
+        buildDeletedTableRow(oldRows[oldIdx], oldStyles[oldIdx] ?? [], oldIdx, columnCount),
+      );
+    }
+
+    for (let k = pairCount; k < ins.length; k++) {
+      const newIdx = ins[k];
+      addedRows++;
+      diffRows.push(
+        buildInsertedTableRow(newRows[newIdx], newStyles[newIdx] ?? [], newIdx, columnCount),
+      );
+    }
+  }
+
+  return {
+    columnCount,
+    rows: diffRows,
+    stats: {
+      addedRows,
+      removedRows,
+      modifiedRows,
+      modifiedCells,
+      styleChangedCells,
+    },
+  };
+}
+
 /**
  * Main document diff entry point.
  * - mode === 'text': fast text & table comparison (skips image-only blocks and ignores formatting diffs).
@@ -914,6 +1206,10 @@ export function computeDocumentDiff(
       if (styleChanges.length > 0) {
         const changeIndex = changeRowIndices.length;
         changeRowIndices.push(rows.length);
+        const tableDiff =
+          oldBlock.kind === 'table' && newBlock.kind === 'table'
+            ? computeTableDiff(oldBlock, newBlock, options)
+            : undefined;
         rows.push({
           id: rowId++,
           type: 'modify',
@@ -921,6 +1217,7 @@ export function computeDocumentDiff(
           newBlock,
           oldNumber: op.oldIdx + 1,
           newNumber: op.newIdx + 1,
+          tableDiff,
           styleChanges,
           isStyleOnlyChange: true,
           changeIndex,
@@ -976,6 +1273,31 @@ export function computeDocumentDiff(
         });
         modifiedCount++;
         imageChangeCount++;
+        continue;
+      }
+
+      // Pair two table blocks directly into a structured row/cell/word table diff
+      if (oldBlock.kind === 'table' && newBlock.kind === 'table') {
+        const tableDiff = computeTableDiff(oldBlock, newBlock, options);
+        const wordDiff = computeWordDiff(oldBlock.text, newBlock.text, options);
+        const styleChanges = isFullMode ? describeStyleAndMediaChanges(oldBlock, newBlock) : [];
+        const changeIndex = changeRowIndices.length;
+        changeRowIndices.push(rows.length);
+        rows.push({
+          id: rowId++,
+          type: 'modify',
+          oldBlock,
+          newBlock,
+          oldNumber: oldIdx + 1,
+          newNumber: newIdx + 1,
+          oldSpans: wordDiff.oldSpans,
+          newSpans: wordDiff.newSpans,
+          unifiedSpans: wordDiff.unifiedSpans,
+          tableDiff,
+          styleChanges: styleChanges.length > 0 ? styleChanges : undefined,
+          changeIndex,
+        });
+        modifiedCount++;
         continue;
       }
 

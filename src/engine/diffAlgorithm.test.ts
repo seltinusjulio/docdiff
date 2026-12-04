@@ -417,4 +417,142 @@ test('detects leading tab additions/removals and distinguishes tabs from spaces 
   assert.equal(ignored.stats.equalCount, 4);
 });
 
+test('computes row-, cell-, word-, whitespace-, and style-level diffs inside tables', () => {
+  const oldTable: DocBlock = {
+    id: 0,
+    kind: 'table',
+    text: 'Item | Harga | Status\nHosting | Rp 1.000.000 | Aktif\nDomain | \tRp 200.000 | Aktif\nLama | Rp 50.000 | Nonaktif',
+    tableRows: [
+      ['Item', 'Harga', 'Status'],
+      ['Hosting', 'Rp 1.000.000', 'Aktif'],
+      ['Domain', '\tRp 200.000', 'Aktif'],
+      ['Lama', 'Rp 50.000', 'Nonaktif'],
+    ],
+    tableCellStyles: [
+      [{ bold: true }, { bold: true }, { bold: true }],
+      [{}, {}, { color: '#0F172A' }],
+      [{}, {}, {}],
+      [{}, {}, {}],
+    ],
+  };
+
+  const newTable: DocBlock = {
+    id: 0,
+    kind: 'table',
+    text: 'Item | Harga | Status\nHosting | Rp 1.500.000 | Aktif\nDomain |     Rp 200.000 | Aktif\nSSL | Rp 300.000 | Baru',
+    tableRows: [
+      ['Item', 'Harga', 'Status'],
+      ['Hosting', 'Rp 1.500.000', 'Aktif'],
+      ['Domain', '    Rp 200.000', 'Aktif'],
+      ['SSL', 'Rp 300.000', 'Baru'],
+    ],
+    tableCellStyles: [
+      [{ bold: true }, { bold: true }, { bold: true }],
+      [{}, {}, { bold: true, color: '#B91C1C' }],
+      [{}, {}, {}],
+      [{}, {}, {}],
+    ],
+  };
+
+  const result = computeDocumentDiff([oldTable], [newTable], {
+    mode: 'full',
+    ignoreWhitespace: false,
+    ignoreCase: false,
+    ignoreSoftHyphen: false,
+  });
+
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0].type, 'modify');
+  const td = result.rows[0].tableDiff;
+  assert.ok(td, 'Expected structured tableDiff on modified table row');
+  assert.equal(td.columnCount, 3);
+
+  // Header row unchanged
+  assert.equal(td.rows[0].type, 'equal');
+
+  // Row 1 ("Hosting"): col 1 text modified (word diff), col 2 style-only changed (Tebal, Warna)
+  assert.equal(td.rows[1].type, 'modify');
+  assert.equal(td.rows[1].cells[0].type, 'equal');
+  assert.equal(td.rows[1].cells[1].type, 'modify');
+  assert.ok(
+    td.rows[1].cells[1].oldSpans?.some((s) => s.type === 'delete' && s.text === '000'),
+  );
+  assert.ok(
+    td.rows[1].cells[1].newSpans?.some((s) => s.type === 'insert' && s.text === '500'),
+  );
+  assert.equal(td.rows[1].cells[2].type, 'style-only');
+  assert.deepEqual(td.rows[1].cells[2].styleChanges, ['Tebal', 'Warna']);
+
+  // Row 2 ("Domain"): col 1 leading tab replaced by 4 spaces
+  assert.equal(td.rows[2].type, 'modify');
+  assert.equal(td.rows[2].cells[1].type, 'modify');
+  assert.equal(td.rows[2].cells[1].hasWhitespaceDiff, true);
+  assert.ok(td.rows[2].cells[1].oldSpans?.some((s) => s.type === 'delete' && s.text === '\t'));
+  assert.ok(td.rows[2].cells[1].newSpans?.some((s) => s.type === 'insert' && s.text === '    '));
+
+  assert.ok(td.stats.modifiedCells >= 2);
+  assert.equal(td.stats.styleChangedCells, 1);
+});
+
+test('marks added and deleted table rows cleanly and supports style-only table diffs', () => {
+  const oldTable: DocBlock = {
+    id: 0,
+    kind: 'table',
+    text: 'A | B\n1 | 2\n3 | 4',
+    tableRows: [
+      ['A', 'B'],
+      ['1', '2'],
+      ['3', '4'],
+    ],
+    tableCellStyles: [
+      [{}, {}],
+      [{}, { bold: false }],
+      [{}, {}],
+    ],
+  };
+
+  const newRowsTable: DocBlock = {
+    id: 0,
+    kind: 'table',
+    text: 'A | B\n1 | 2\nBaru | X\n3 | 4',
+    tableRows: [
+      ['A', 'B'],
+      ['1', '2'],
+      ['Baru', 'X'],
+      ['3', '4'],
+    ],
+  };
+
+  const insRes = computeDocumentDiff([oldTable], [newRowsTable], {
+    mode: 'text',
+    ignoreWhitespace: false,
+    ignoreCase: false,
+    ignoreSoftHyphen: false,
+  });
+  const insTd = insRes.rows[0].tableDiff;
+  assert.ok(insTd);
+  assert.equal(insTd.stats.addedRows, 1);
+  assert.equal(insTd.rows[2].type, 'insert');
+  assert.equal(insTd.rows[2].cells[0].newText, 'Baru');
+
+  const styleOnlyTable: DocBlock = {
+    ...oldTable,
+    tableCellStyles: [
+      [{}, {}],
+      [{}, { bold: true, color: '#1D4ED8' }],
+      [{}, {}],
+    ],
+  };
+  const styleRes = computeDocumentDiff([oldTable], [styleOnlyTable], {
+    mode: 'full',
+    ignoreWhitespace: false,
+    ignoreCase: false,
+    ignoreSoftHyphen: false,
+  });
+  assert.equal(styleRes.rows[0].type, 'modify');
+  assert.equal(styleRes.rows[0].isStyleOnlyChange, true);
+  assert.equal(styleRes.rows[0].tableDiff?.rows[1].cells[1].type, 'style-only');
+  assert.deepEqual(styleRes.rows[0].tableDiff?.rows[1].cells[1].styleChanges, ['Tebal', 'Warna']);
+});
+
 

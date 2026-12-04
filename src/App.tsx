@@ -6,7 +6,11 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { TopBar } from './components/TopBar';
 import { UploadWorkbench } from './components/UploadWorkbench';
 import { computeDiffAsync, parseDocxAsync } from './engine/diffService';
-import { generateSampleDocxPair, type SamplePresetMeta } from './engine/sampleDocuments';
+import {
+  generateSampleDocxPair,
+  SAMPLE_PRESETS,
+  type SamplePresetMeta,
+} from './engine/sampleDocuments';
 import type { CompareMode, DiffOptions, DiffResult, ParsedDocument } from './types/diff';
 import { isTauriDesktop, saveBinaryFile } from './utils/desktopBridge';
 import { useEmbeddedDocumentFonts } from './utils/embeddedFontLoader';
@@ -129,13 +133,20 @@ export default function App() {
   }, [docA, docB, options, runComparison]);
 
   const handleLoadPreset = useCallback(
-    async (presetId: SamplePresetMeta['id']) => {
+    async (presetId: SamplePresetMeta['id'], optionOverrides?: Partial<DiffOptions>) => {
       const reqSeq = ++compareSeqRef.current;
       setErrorMessage(null);
       setLoadingState((prev) => ({ ...prev, preset: true }));
       setComparing(true);
       try {
         const { meta, oldBuffer, newBuffer } = generateSampleDocxPair(presetId);
+        const effectiveOptions: DiffOptions = {
+          ...options,
+          ...meta.recommendedOptions,
+          ...optionOverrides,
+        };
+        setOptions(effectiveOptions);
+
         const [parsedA, parsedB] = await Promise.all([
           parseDocxAsync(oldBuffer, meta.originalName, oldBuffer.byteLength),
           parseDocxAsync(newBuffer, meta.revisedName, newBuffer.byteLength),
@@ -143,7 +154,7 @@ export default function App() {
         if (reqSeq !== compareSeqRef.current) return;
         setDocA(parsedA);
         setDocB(parsedB);
-        const result = await computeDiffAsync(parsedA.blocks, parsedB.blocks, options);
+        const result = await computeDiffAsync(parsedA.blocks, parsedB.blocks, effectiveOptions);
         if (reqSeq !== compareSeqRef.current) return;
         setDiffResult(result);
       } catch (err) {
@@ -204,24 +215,26 @@ export default function App() {
 
   const didAutostartRef = useRef(false);
 
-  // Optional ?autostart=1 (or ?autostart=large) convenience query for direct workspace launch
+  // Optional ?autostart=1 (or ?autostart=<presetId>) convenience query for direct workspace launch
   useEffect(() => {
     if (didAutostartRef.current) return;
     const params = new URLSearchParams(window.location.search);
     const auto = params.get('autostart');
-    const preset: SamplePresetMeta['id'] | null =
-      auto === '1' || auto === 'pks'
-        ? 'pks'
-        : auto === 'sop'
-          ? 'sop'
-          : auto === 'large'
-            ? 'large'
-            : null;
-    if (!preset) return;
+    if (!auto) return;
+    const matchedPreset =
+      auto === '1'
+        ? SAMPLE_PRESETS[0]
+        : SAMPLE_PRESETS.find((item) => item.id === auto) ?? null;
+    if (!matchedPreset) return;
+
+    const modeParam = params.get('mode');
+    const urlOverride: Partial<DiffOptions> | undefined =
+      modeParam === 'full' || modeParam === 'text' ? { mode: modeParam } : undefined;
+
     const timer = window.setTimeout(() => {
       if (didAutostartRef.current) return;
       didAutostartRef.current = true;
-      void handleLoadPreset(preset);
+      void handleLoadPreset(matchedPreset.id, urlOverride);
     }, 0);
     return () => window.clearTimeout(timer);
   }, [handleLoadPreset]);

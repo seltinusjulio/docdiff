@@ -158,6 +158,14 @@ export interface DiffStats {
   imageChangeCount: number;
   totalChanges: number;
   similarityPercent: number;
+  oldCharCount: number;
+  newCharCount: number;
+  charDiffDelta: number;
+  charsAdded: number;
+  charsRemoved: number;
+  oldWordCount: number;
+  newWordCount: number;
+  wordDiffDelta: number;
   diffTimeMs: number;
 }
 

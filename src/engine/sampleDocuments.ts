@@ -1,38 +1,121 @@
+import type { DiffOptions } from '../types/diff';
 import { buildDocxBuffer, type DocxBuildBlock } from './docxParser';
 
+export type SamplePresetId =
+  | 'pks'
+  | 'whitespace'
+  | 'style-only'
+  | 'sop'
+  | 'identical'
+  | 'large';
+
 export interface SamplePresetMeta {
-  id: 'pks' | 'sop' | 'large';
+  id: SamplePresetId;
   title: string;
   subtitle: string;
   originalName: string;
   revisedName: string;
   scaleLabel: string;
+  featureSummary: string;
+  recommendedOptions: Partial<DiffOptions>;
 }
 
 export const SAMPLE_PRESETS: SamplePresetMeta[] = [
   {
     id: 'pks',
-    title: 'Perjanjian Kerja Sama (PKS) Layanan Cloud',
-    subtitle: 'Revisi pasal kerahasiaan, tabel SLA, penekanan format, dan diagram arsitektur.',
+    title: 'Perjanjian Kerja Sama (PKS) Layanan Cloud — Uji Menyeluruh',
+    subtitle:
+      'Skenario lengkap: edit pasal, baris/sel/gaya/tab dalam tabel, format sebagian teks, tab awal paragraf, dan diagram arsitektur.',
     originalName: 'PKS-Infrastruktur-Rev1.docx',
     revisedName: 'PKS-Infrastruktur-Rev2.docx',
-    scaleLabel: '25 bagian · Tabel, gaya & gambar',
+    scaleLabel: '28 bagian · Semua fitur',
+    featureSummary: 'Teks, tabel (baris/sel/gaya/tab), format parsial, spasi/tab & gambar',
+    recommendedOptions: {
+      mode: 'full',
+      ignoreWhitespace: false,
+      ignoreCase: false,
+      ignoreSoftHyphen: false,
+    },
+  },
+  {
+    id: 'whitespace',
+    title: 'Uji Presisi Spasi, Tab, Kapitalisasi & Tanda Hubung Lunak',
+    subtitle:
+      'Khusus menguji deteksi tab awal paragraf, tab vs spasi, spasi ganda, huruf besar/kecil, soft-hyphen, serta tombol opsi abaikan.',
+    originalName: 'Uji-Spasi-Tab-Asli.docx',
+    revisedName: 'Uji-Spasi-Tab-Revisi.docx',
+    scaleLabel: '14 bagian · Uji opsi filter',
+    featureSummary: 'Tab awal, tab vs spasi, spasi ganda, huruf besar/kecil & tanda hubung lunak',
+    recommendedOptions: {
+      mode: 'text',
+      ignoreWhitespace: false,
+      ignoreCase: false,
+      ignoreSoftHyphen: false,
+    },
+  },
+  {
+    id: 'style-only',
+    title: 'Perubahan Gaya & Format Saja (Teks 100% Sama)',
+    subtitle:
+      'Teks identik namun format berubah (tebal, miring, warna, sorotan, font, perataan, format parsial, dan gaya sel tabel).',
+    originalName: 'Naskah-Format-Rev1.docx',
+    revisedName: 'Naskah-Format-Rev2.docx',
+    scaleLabel: '12 bagian · Gaya saja',
+    featureSummary: 'Tebal, miring, warna, sorotan, font, perataan, format parsial & gaya sel tabel',
+    recommendedOptions: {
+      mode: 'full',
+      ignoreWhitespace: false,
+      ignoreCase: false,
+      ignoreSoftHyphen: false,
+    },
   },
   {
     id: 'sop',
-    title: 'Kebijakan Keamanan Informasi & SOP Insiden',
-    subtitle: 'Pembaruan standar enkripsi, daftar pemeriksaan audit, dan waktu tanggap insiden.',
+    title: 'SOP Keamanan Informasi & Matriks Tabel Kompleks',
+    subtitle:
+      'Pengujian intensif penambahan/penghapusan baris tabel, perubahan kata dan gaya di dalam sel, serta revisi daftar periksa.',
     originalName: 'SOP-Keamanan-v2.1.docx',
     revisedName: 'SOP-Keamanan-v3.0.docx',
-    scaleLabel: '22 bagian · Termasuk daftar',
+    scaleLabel: '22 bagian · Tabel & daftar',
+    featureSummary: 'Baris tabel ditambah/dihapus, edit sel per kata & gaya, serta daftar audit',
+    recommendedOptions: {
+      mode: 'full',
+      ignoreWhitespace: false,
+      ignoreCase: false,
+      ignoreSoftHyphen: false,
+    },
+  },
+  {
+    id: 'identical',
+    title: 'Dokumen Identik 100% (Uji Tanpa Perubahan)',
+    subtitle:
+      'Pasangan berkas dengan teks, tabel, format, dan gambar yang persis sama untuk memverifikasi status "Tidak ada perubahan".',
+    originalName: 'Kontrak-Final-Salinan-A.docx',
+    revisedName: 'Kontrak-Final-Salinan-B.docx',
+    scaleLabel: '9 bagian · 0 perubahan',
+    featureSummary: 'Verifikasi status tidak ada perubahan di mode Teks Saja maupun Gaya & Gambar',
+    recommendedOptions: {
+      mode: 'full',
+      ignoreWhitespace: false,
+      ignoreCase: false,
+      ignoreSoftHyphen: false,
+    },
   },
   {
     id: 'large',
-    title: 'Dokumen Skala Besar (2.000 Paragraf)',
-    subtitle: 'Uji kecepatan pemrosesan dokumen ratusan halaman dan gulir virtual secara instan.',
+    title: 'Dokumen Skala Besar (2.000+ Paragraf & Tabel)',
+    subtitle:
+      'Uji kecepatan pemrosesan algoritma Patience/Myers, gulir virtual adaptif, pencarian, dan navigasi lompat perubahan.',
     originalName: 'Laporan-Audit-2025-Draft.docx',
     revisedName: 'Laporan-Audit-2026-Final.docx',
-    scaleLabel: '2.000 paragraf · 20 bab',
+    scaleLabel: '2.000+ paragraf · 20 bab',
+    featureSummary: 'Stress-test ratusan halaman, gulir virtual, filter & navigasi cepat',
+    recommendedOptions: {
+      mode: 'text',
+      ignoreWhitespace: false,
+      ignoreCase: false,
+      ignoreSoftHyphen: false,
+    },
   },
 ];
 
@@ -122,8 +205,16 @@ function createPksBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
       tableRows: [
         ['Tingkat Insiden', 'Waktu Respons Awal', 'Target Penyelesaian', 'Kredit Layanan'],
         ['Kritis (P1)', '30 Menit', '4 Jam', '5% Biaya Bulanan'],
-        ['Tinggi (P2)', '2 Jam', '8 Jam', '2% Biaya Bulanan'],
+        ['Tinggi (P2)', '2\tJam', '8 Jam', '2% Biaya Bulanan'],
         ['Normal (P3)', '1 Hari Kerja', '3 Hari Kerja', 'Tidak Ada'],
+        ['Rendah (P4)', '2 Hari Kerja', '5 Hari Kerja', 'Tidak Ada'],
+      ],
+      tableCellStyles: [
+        [{ bold: true }, { bold: true }, { bold: true }, { bold: true }],
+        [{ bold: true }, undefined, undefined, { color: '#334155' }],
+        [undefined, undefined, undefined, { color: '#334155' }],
+        [undefined, undefined, undefined, undefined],
+        [undefined, undefined, undefined, undefined],
       ],
     },
     { kind: 'heading2', text: 'Pasal 3 — Biaya Layanan dan Ketentuan Pembayaran' },
@@ -134,7 +225,7 @@ function createPksBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
     },
     {
       kind: 'paragraph',
-      text: 'Pembayaran wajib dilakukan oleh PIHAK KEDUA selambat-lambatnya 14 (empat belas) hari kalender sejak tanggal tagihan diterima secara sah.',
+      text: '\tJadwal Penagihan:\tFaktur diterbitkan setiap tanggal 1 dan dibayarkan dalam 14 hari kalender.',
     },
     {
       kind: 'paragraph',
@@ -143,7 +234,15 @@ function createPksBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
     { kind: 'heading2', text: 'Pasal 4 — Kerahasiaan dan Perlindungan Data' },
     {
       kind: 'paragraph',
-      text: 'Seluruh data transaksi, informasi pelanggan, dan konfigurasi sistem yang dipertukarkan selama masa perjanjian bersifat rahasia dan tidak boleh diungkapkan kepada pihak ketiga tanpa persetujuan tertulis.',
+      text: 'Seluruh data transaksi, informasi pelanggan, catatan akses sistem, dan konfigurasi keamanan yang dipertukarkan selama masa perjanjian bersifat rahasia mutlak dan tidak boleh diungkapkan kepada pihak ketiga mana pun tanpa persetujuan tertulis terlebih dahulu dari pihak pemilik data. Setiap salinan kerja wajib disimpan pada media terenkripsi di lingkungan internal serta dimusnahkan dengan berita acara resmi apabila masa retensi telah berakhir.',
+    },
+    {
+      kind: 'paragraph',
+      runs: [
+        { text: 'Pengecualian pengungkapan hanya berlaku apabila diwajibkan oleh ' },
+        { text: 'perintah pengadilan atau otoritas pengawas yang berwenang' },
+        { text: ' dengan pemberitahuan tertulis terlebih dahulu.' },
+      ],
     },
     {
       kind: 'paragraph',
@@ -215,9 +314,17 @@ function createPksBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
       kind: 'table',
       tableRows: [
         ['Tingkat Insiden', 'Waktu Respons Awal', 'Target Penyelesaian', 'Kredit Layanan'],
+        ['Keamanan (P0)', '10 Menit', '1 Jam', '15% Biaya Bulanan'],
         ['Kritis (P1)', '15 Menit', '2 Jam', '10% Biaya Bulanan'],
-        ['Tinggi (P2)', '1 Jam', '4 Jam', '5% Biaya Bulanan'],
+        ['Tinggi (P2)', '2  Jam', '4 Jam', '2% Biaya Bulanan'],
         ['Normal (P3)', '4 Jam Kerja', '2 Hari Kerja', '1% Biaya Bulanan'],
+      ],
+      tableCellStyles: [
+        [{ bold: true }, { bold: true }, { bold: true }, { bold: true }],
+        [{ bold: true, color: '#B91C1C' }, { bold: true }, undefined, { bold: true, color: '#B91C1C' }],
+        [{ bold: true }, undefined, undefined, { bold: true, color: '#B91C1C' }],
+        [undefined, undefined, undefined, { bold: true, color: '#B45309', highlight: 'yellow' }],
+        [undefined, undefined, undefined, undefined],
       ],
     },
     { kind: 'heading2', text: 'Pasal 3 — Biaya Layanan dan Ketentuan Pembayaran' },
@@ -228,16 +335,27 @@ function createPksBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
     },
     {
       kind: 'paragraph',
-      text: 'Pembayaran wajib dilakukan oleh PIHAK KEDUA selambat-lambatnya 30 (tiga puluh) hari kalender sejak tanggal tagihan dan faktur pajak lengkap diterima secara sah.',
+      text: '    Jadwal Penagihan:    Faktur diterbitkan setiap tanggal 1 dan dibayarkan dalam 30 hari kalender.',
     },
     { kind: 'heading2', text: 'Pasal 4 — Kerahasiaan dan Perlindungan Data Pribadi' },
     {
       kind: 'paragraph',
-      text: 'Seluruh data transaksi, informasi pelanggan, dan konfigurasi sistem yang dipertukarkan selama masa perjanjian bersifat rahasia, tunduk pada Undang-Undang Nomor 27 Tahun 2022 tentang Pelindungan Data Pribadi (UU PDP), dan tidak boleh diungkapkan kepada pihak ketiga tanpa persetujuan tertulis.',
+      text: 'Seluruh data transaksi, informasi pelanggan, catatan akses sistem, dan konfigurasi keamanan yang dipertukarkan selama masa perjanjian bersifat rahasia mutlak, tunduk penuh pada Undang-Undang Nomor 27 Tahun 2022 tentang Pelindungan Data Pribadi (UU PDP), serta tidak boleh diungkapkan kepada pihak ketiga mana pun tanpa persetujuan tertulis terlebih dahulu. Setiap salinan kerja wajib disimpan pada media terenkripsi AES-256 di lingkungan internal yang diaudit berkala serta dimusnahkan dengan berita acara resmi apabila masa retensi telah berakhir.',
     },
     {
       kind: 'paragraph',
       text: 'Dalam hal terjadi insiden keamanan data, PIHAK PERTAMA wajib mengirimkan notifikasi tertulis kepada PIHAK KEDUA selambat-lambatnya dalam waktu 24 (dua puluh empat) jam sejak insiden terdeteksi.',
+    },
+    {
+      kind: 'paragraph',
+      runs: [
+        { text: 'Pengecualian pengungkapan hanya berlaku apabila diwajibkan oleh ' },
+        {
+          text: 'perintah pengadilan atau otoritas pengawas yang berwenang',
+          style: { bold: true, color: '#B91C1C', highlight: 'yellow' },
+        },
+        { text: ' dengan pemberitahuan tertulis terlebih dahulu.' },
+      ],
     },
     {
       kind: 'paragraph',
@@ -267,6 +385,223 @@ function createPksBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
   return { oldBlocks, newBlocks };
 }
 
+function createWhitespacePrecisionBlocks(): {
+  oldBlocks: DocxBuildBlock[];
+  newBlocks: DocxBuildBlock[];
+} {
+  const oldBlocks: DocxBuildBlock[] = [
+    { kind: 'heading1', text: 'LEMBAR UJI PRESISI SPASI, TAB, KAPITALISASI & TANDA HUBUNG LUNAK' },
+    {
+      kind: 'paragraph',
+      text: 'Gunakan kotak centang "Abaikan spasi", "Abaikan huruf besar/kecil", dan "Abaikan tanda hubung lunak" pada bilah alat untuk melihat pengaruh masing-masing opsi secara langsung.',
+    },
+    { kind: 'heading2', text: '1. Tab di Awal Paragraf (Indentasi)' },
+    {
+      kind: 'paragraph',
+      text: '\tPasal 1.1: Paragraf ini diawali satu karakter tab pada dokumen asli, lalu tab awal dihapus pada versi revisi.',
+    },
+    {
+      kind: 'paragraph',
+      text: '\tPasal 1.2: Paragraf ini menggunakan satu tab di awal baris pada dokumen asli dan diganti empat spasi pada revisi.',
+    },
+    { kind: 'heading2', text: '2. Tab vs Spasi & Jumlah Spasi di Tengah Baris' },
+    {
+      kind: 'paragraph',
+      text: 'Kode Unit:\tDIV-OPS-01\tStatus:\tAktif',
+    },
+    {
+      kind: 'paragraph',
+      text: 'Catatan verifikasi:  jarak antar kata   menggunakan spasi ganda pada naskah awal.',
+    },
+    { kind: 'heading2', text: '3. Perbedaan Huruf Besar / Kecil (Kapitalisasi)' },
+    {
+      kind: 'paragraph',
+      text: 'Standar Operasional Prosedur (SOP) Pengelolaan Dokumen Internal Divisi Hukum.',
+    },
+    { kind: 'heading2', text: '4. Tanda Hubung Lunak (Soft Hyphen / U+00AD)' },
+    {
+      kind: 'paragraph',
+      text: 'Pelak\u00ADsanaan per\u00ADjanjian pengem\u00ADbangan infra\u00ADstruktur jaringan ter\u00ADintegrasi secara nasional.',
+    },
+    { kind: 'heading2', text: '5. Tab, Spasi & Kapitalisasi di Dalam Sel Tabel' },
+    {
+      kind: 'table',
+      tableRows: [
+        ['Kode Jadwal', 'Keterangan Shift', 'Status'],
+        ['\tSHF-01', 'Shift\tPagi', 'aktif'],
+        ['SHF-02', 'Shift  Malam', 'siaga'],
+      ],
+    },
+  ];
+
+  const newBlocks: DocxBuildBlock[] = [
+    { kind: 'heading1', text: 'LEMBAR UJI PRESISI SPASI, TAB, KAPITALISASI & TANDA HUBUNG LUNAK' },
+    {
+      kind: 'paragraph',
+      text: 'Gunakan kotak centang "Abaikan spasi", "Abaikan huruf besar/kecil", dan "Abaikan tanda hubung lunak" pada bilah alat untuk melihat pengaruh masing-masing opsi secara langsung.',
+    },
+    { kind: 'heading2', text: '1. Tab di Awal Paragraf (Indentasi)' },
+    {
+      kind: 'paragraph',
+      text: 'Pasal 1.1: Paragraf ini diawali satu karakter tab pada dokumen asli, lalu tab awal dihapus pada versi revisi.',
+    },
+    {
+      kind: 'paragraph',
+      text: '    Pasal 1.2: Paragraf ini menggunakan satu tab di awal baris pada dokumen asli dan diganti empat spasi pada revisi.',
+    },
+    { kind: 'heading2', text: '2. Tab vs Spasi & Jumlah Spasi di Tengah Baris' },
+    {
+      kind: 'paragraph',
+      text: 'Kode Unit:    DIV-OPS-01    Status:    Aktif',
+    },
+    {
+      kind: 'paragraph',
+      text: 'Catatan verifikasi: jarak antar kata menggunakan spasi ganda pada naskah awal.',
+    },
+    { kind: 'heading2', text: '3. Perbedaan Huruf Besar / Kecil (Kapitalisasi)' },
+    {
+      kind: 'paragraph',
+      text: 'STANDAR OPERASIONAL PROSEDUR (sop) pengelolaan dokumen internal divisi hukum.',
+    },
+    { kind: 'heading2', text: '4. Tanda Hubung Lunak (Soft Hyphen / U+00AD)' },
+    {
+      kind: 'paragraph',
+      text: 'Pelaksanaan perjanjian pengembangan infrastruktur jaringan terintegrasi secara nasional.',
+    },
+    { kind: 'heading2', text: '5. Tab, Spasi & Kapitalisasi di Dalam Sel Tabel' },
+    {
+      kind: 'table',
+      tableRows: [
+        ['Kode Jadwal', 'Keterangan Shift', 'Status'],
+        ['  SHF-01', 'Shift    Pagi', 'AKTIF'],
+        ['SHF-02', 'Shift Malam', 'SIAGA'],
+      ],
+    },
+  ];
+
+  return { oldBlocks, newBlocks };
+}
+
+function createStyleOnlyBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildBlock[] } {
+  const oldBlocks: DocxBuildBlock[] = [
+    {
+      kind: 'heading1',
+      text: 'NASKAH UJI PERUBAHAN GAYA & FORMAT TANPA UBAH TEKS',
+      style: { bold: true, fontSizePt: 14, align: 'left', color: '#0F172A' },
+    },
+    {
+      kind: 'paragraph',
+      text: 'Seluruh isi kalimat pada kedua berkas ini 100% identik. Coba beralih antara mode "Teks, Gaya & Gambar" dan "Teks Saja" untuk melihat deteksi format serta notifikasi pintasan mode.',
+      style: { fontSizePt: 11, color: '#334155' },
+    },
+    { kind: 'heading2', text: '1. Gaya Paragraf Penuh (Tebal, Miring, Garis Bawah & Coret)' },
+    {
+      kind: 'paragraph',
+      text: 'Klausul ini menegaskan bahwa seluruh ketentuan sanksi keterlambatan tetap mengacu pada lampiran tarif yang disahkan bersama.',
+      style: { fontSizePt: 11, color: '#0F172A' },
+    },
+    {
+      kind: 'paragraph',
+      text: 'Ketentuan transisi sementara berlaku sejak tanggal penandatanganan hingga sistem migrasi dinyatakan selesai.',
+      style: { fontSizePt: 11, color: '#334155' },
+    },
+    { kind: 'heading2', text: '2. Warna, Sorotan, Jenis Font, Ukuran & Perataan' },
+    {
+      kind: 'paragraph',
+      text: 'PERHATIAN: Dokumen ini bersifat rahasia internal dan tidak boleh digandakan tanpa izin tertulis.',
+      style: { fontFamily: 'Calibri', fontSizePt: 11, color: '#0F172A', align: 'left' },
+    },
+    { kind: 'heading2', text: '3. Format Parsial pada Sebagian Kata dalam Paragraf' },
+    {
+      kind: 'paragraph',
+      runs: [
+        { text: 'Batas waktu pelaporan insiden keamanan ditetapkan paling lambat ' },
+        { text: '24 jam kalender' },
+        { text: ' setelah kejadian pertama kali teridentifikasi oleh tim pemantauan.' },
+      ],
+    },
+    { kind: 'heading2', text: '4. Perubahan Gaya Sel di Dalam Tabel' },
+    {
+      kind: 'table',
+      tableRows: [
+        ['Komponen', 'Nilai Kontrak', 'Status Persetujuan'],
+        ['Lisensi Tahunan', 'Rp 120.000.000', 'Menunggu Review'],
+        ['Dukungan 24/7', 'Rp 45.000.000', 'Disetujui'],
+      ],
+      tableCellStyles: [
+        [{ bold: true }, { bold: true }, { bold: true }],
+        [undefined, { align: 'left' }, { color: '#334155' }],
+        [undefined, { align: 'left' }, { color: '#334155' }],
+      ],
+    },
+  ];
+
+  const newBlocks: DocxBuildBlock[] = [
+    {
+      kind: 'heading1',
+      text: 'NASKAH UJI PERUBAHAN GAYA & FORMAT TANPA UBAH TEKS',
+      style: { bold: true, fontSizePt: 15, align: 'center', color: '#1E3A8A' },
+    },
+    {
+      kind: 'paragraph',
+      text: 'Seluruh isi kalimat pada kedua berkas ini 100% identik. Coba beralih antara mode "Teks, Gaya & Gambar" dan "Teks Saja" untuk melihat deteksi format serta notifikasi pintasan mode.',
+      style: { fontSizePt: 11, color: '#334155' },
+    },
+    { kind: 'heading2', text: '1. Gaya Paragraf Penuh (Tebal, Miring, Garis Bawah & Coret)' },
+    {
+      kind: 'paragraph',
+      text: 'Klausul ini menegaskan bahwa seluruh ketentuan sanksi keterlambatan tetap mengacu pada lampiran tarif yang disahkan bersama.',
+      style: { bold: true, italic: true, underline: true, fontSizePt: 11, color: '#0F172A' },
+    },
+    {
+      kind: 'paragraph',
+      text: 'Ketentuan transisi sementara berlaku sejak tanggal penandatanganan hingga sistem migrasi dinyatakan selesai.',
+      style: { strike: true, fontSizePt: 11, color: '#64748B' },
+    },
+    { kind: 'heading2', text: '2. Warna, Sorotan, Jenis Font, Ukuran & Perataan' },
+    {
+      kind: 'paragraph',
+      text: 'PERHATIAN: Dokumen ini bersifat rahasia internal dan tidak boleh digandakan tanpa izin tertulis.',
+      style: {
+        bold: true,
+        fontFamily: 'Georgia',
+        fontSizePt: 12,
+        color: '#B91C1C',
+        highlight: 'yellow',
+        align: 'center',
+      },
+    },
+    { kind: 'heading2', text: '3. Format Parsial pada Sebagian Kata dalam Paragraf' },
+    {
+      kind: 'paragraph',
+      runs: [
+        { text: 'Batas waktu pelaporan insiden keamanan ditetapkan paling lambat ' },
+        {
+          text: '24 jam kalender',
+          style: { bold: true, color: '#B91C1C', highlight: 'yellow' },
+        },
+        { text: ' setelah kejadian pertama kali teridentifikasi oleh tim pemantauan.' },
+      ],
+    },
+    { kind: 'heading2', text: '4. Perubahan Gaya Sel di Dalam Tabel' },
+    {
+      kind: 'table',
+      tableRows: [
+        ['Komponen', 'Nilai Kontrak', 'Status Persetujuan'],
+        ['Lisensi Tahunan', 'Rp 120.000.000', 'Menunggu Review'],
+        ['Dukungan 24/7', 'Rp 45.000.000', 'Disetujui'],
+      ],
+      tableCellStyles: [
+        [{ bold: true }, { bold: true }, { bold: true }],
+        [undefined, { bold: true, align: 'right' }, { italic: true, color: '#B45309', highlight: 'yellow' }],
+        [undefined, { bold: true, align: 'right' }, { bold: true, color: '#047857' }],
+      ],
+    },
+  ];
+
+  return { oldBlocks, newBlocks };
+}
+
 function createSopBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildBlock[] } {
   const oldBlocks: DocxBuildBlock[] = [
     { kind: 'heading1', text: 'KEBIJAKAN KEAMANAN INFORMASI & PROSEDUR PENANGANAN INSIDEN' },
@@ -289,6 +624,10 @@ function createSopBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
       kind: 'list',
       text: 'Hak akses karyawan yang mengundurkan diri harus dicabut maksimal dalam 3 hari kerja.',
     },
+    {
+      kind: 'list',
+      text: 'Token akses sementara dicatat secara manual dalam buku log ruang server.',
+    },
     { kind: 'heading2', text: '3. Klasifikasi dan Penyimpanan Dokumen Rahasia' },
     {
       kind: 'paragraph',
@@ -305,7 +644,15 @@ function createSopBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
         ['Kategori', 'Dampak', 'Penanggung Jawab', 'Batas Pelaporan'],
         ['Kebocoran Data', 'Kritis', 'CISO & Tim Legal', '12 Jam'],
         ['Gangguan Layanan', 'Tinggi', 'Kepala Infrastruktur', '4 Jam'],
-        ['Phishing Internal', 'Sedang', 'Tim SOC', '24 Jam'],
+        ['Phishing Internal', 'Sedang', 'Tim SOC', '24\tJam'],
+        ['Kehilangan Perangkat Lama', 'Rendah', 'Helpdesk TI', '48 Jam'],
+      ],
+      tableCellStyles: [
+        [{ bold: true }, { bold: true }, { bold: true }, { bold: true }],
+        [undefined, { color: '#334155' }, undefined, undefined],
+        [undefined, undefined, undefined, undefined],
+        [undefined, undefined, undefined, undefined],
+        [undefined, undefined, undefined, undefined],
       ],
     },
     { kind: 'heading2', text: '5. Audit Kepatuhan Berkala' },
@@ -340,6 +687,10 @@ function createSopBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
       kind: 'list',
       text: 'Hak akses karyawan yang mengundurkan diri atau berpindah divisi harus dicabut secara otomatis maksimal dalam 4 jam setelah pemberitahuan HR.',
     },
+    {
+      kind: 'list',
+      text: 'Sesi akses istimewa (privileged session) direkam otomatis dan ditinjau mingguan oleh tim keamanan.',
+    },
     { kind: 'heading2', text: '3. Klasifikasi dan Pemrosesan Dokumen Offline' },
     {
       kind: 'paragraph',
@@ -360,8 +711,17 @@ function createSopBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
         ['Kategori', 'Dampak', 'Penanggung Jawab', 'Batas Pelaporan'],
         ['Kebocoran Data', 'Kritis', 'CISO, DPO & Tim Legal', '2 Jam'],
         ['Gangguan Layanan', 'Tinggi', 'Kepala Infrastruktur', '1 Jam'],
-        ['Phishing Internal', 'Sedang', 'Tim SOC', '6 Jam'],
+        ['Phishing Internal', 'Sedang', 'Tim SOC', '6  Jam'],
         ['Akses Tidak Sah', 'Kritis', 'Tim SOC & CISO', '1 Jam'],
+        ['Ransomware / Enkripsi Liar', 'Kritis', 'CSIRT & Direksi', '30 Menit'],
+      ],
+      tableCellStyles: [
+        [{ bold: true }, { bold: true }, { bold: true }, { bold: true }],
+        [undefined, { bold: true, color: '#B91C1C', highlight: 'yellow' }, undefined, { bold: true }],
+        [undefined, undefined, undefined, undefined],
+        [undefined, undefined, undefined, undefined],
+        [undefined, { bold: true, color: '#B91C1C' }, undefined, { bold: true }],
+        [undefined, { bold: true, color: '#B91C1C' }, undefined, { bold: true }],
       ],
     },
     { kind: 'heading2', text: '5. Audit Kepatuhan Berkala' },
@@ -376,6 +736,61 @@ function createSopBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildB
   ];
 
   return { oldBlocks, newBlocks };
+}
+
+function createIdenticalBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildBlock[] } {
+  const sharedBlocks: DocxBuildBlock[] = [
+    {
+      kind: 'heading1',
+      text: 'BERITA ACARA SERAH TERIMA DOKUMEN FINAL (IDENTIK)',
+      style: { bold: true, fontSizePt: 14, align: 'center', color: '#0F172A' },
+    },
+    {
+      kind: 'paragraph',
+      text: 'Nomor: 099/BAST-FIN/XI/2026 — Kedua berkas ini memiliki teks, tabel, gaya penulisan, dan diagram yang 100% identik.',
+      style: { fontSizePt: 11, color: '#334155' },
+    },
+    { kind: 'heading2', text: '1. Ringkasan Verifikasi' },
+    {
+      kind: 'paragraph',
+      runs: [
+        { text: 'Dokumen final telah ditandatangani secara sah dan disimpan dengan status ' },
+        { text: 'TERVERIFIKASI IDENTIK', style: { bold: true, color: '#047857' } },
+        { text: ' tanpa revisi lanjutan.' },
+      ],
+    },
+    {
+      kind: 'image',
+      image: {
+        fileName: 'diagram-arsitektur-final.svg',
+        altText: 'Diagram Topologi Infrastruktur Final',
+        bytes: createTopologyDiagramSvg('rev2'),
+      },
+    },
+    { kind: 'heading2', text: '2. Daftar Lampiran Terverifikasi' },
+    {
+      kind: 'table',
+      tableRows: [
+        ['Kode Lampiran', 'Nama Berkas', 'Status'],
+        ['LAMP-01', 'Spesifikasi Teknis Infrastruktur', 'Sama Persis'],
+        ['LAMP-02', 'Matriks Tingkat Layanan (SLA)', 'Sama Persis'],
+      ],
+      tableCellStyles: [
+        [{ bold: true }, { bold: true }, { bold: true }],
+        [undefined, undefined, { bold: true, color: '#047857' }],
+        [undefined, undefined, { bold: true, color: '#047857' }],
+      ],
+    },
+    {
+      kind: 'list',
+      text: 'Pemeriksaan mode Teks Saja dan mode Teks, Gaya & Gambar keduanya harus menampilkan 0 perubahan.',
+    },
+  ];
+
+  return {
+    oldBlocks: sharedBlocks,
+    newBlocks: sharedBlocks,
+  };
 }
 
 function createLargeScaleBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: DocxBuildBlock[] } {
@@ -419,20 +834,17 @@ function createLargeScaleBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: Doc
       const baseText = `Klausul ${idCode}: Pemeriksaan berkala pada subsistem ${topic.toLowerCase()} menunjukkan tingkat kepatuhan operasional sebesar 98.${(item % 9) + 1}% dengan waktu respons rata-rata ${12 + (item % 15)} milidetik pada siklus audit ke-${globalCounter}.`;
 
       if (item === 22) {
-        // Modified paragraph
         oldBlocks.push({ kind: 'paragraph', text: baseText });
         newBlocks.push({
           kind: 'paragraph',
           text: `Klausul ${idCode}: Pemeriksaan berkala pada subsistem ${topic.toLowerCase()} menunjukkan peningkatan tingkat kepatuhan operasional menjadi 99.6% dengan waktu respons rata-rata ${8 + (item % 7)} milidetik serta verifikasi enkripsi lokal pada siklus audit ke-${globalCounter}.`,
         });
       } else if (item === 48) {
-        // Deleted in new version
         oldBlocks.push({
           kind: 'paragraph',
           text: `Klausul ${idCode} (Prosedur Lama): Pengiriman log audit dilakukan melalui media penyimpanan eksternal secara manual setiap akhir bulan ke kantor pusat.`,
         });
       } else if (item === 73) {
-        // Keep base and insert a new paragraph right after
         oldBlocks.push({ kind: 'paragraph', text: baseText });
         newBlocks.push({ kind: 'paragraph', text: baseText });
         newBlocks.push({
@@ -440,7 +852,6 @@ function createLargeScaleBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: Doc
           text: `Klausul Tambahan ${idCode}-B: Penambahan verifikasi tanda tangan digital otomatis untuk seluruh dokumen hasil audit bab ${chapter} sesuai standar terbaru tahun 2026.`,
         });
       } else if (item === 90 && chapter % 5 === 0) {
-        // Table block with a cell update
         oldBlocks.push({
           kind: 'table',
           tableRows: [
@@ -455,6 +866,7 @@ function createLargeScaleBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: Doc
             ['Indikator Bab ' + chapter, 'Target 2026', 'Realisasi', 'Status'],
             ['Ketersediaan Sistem', '99,9%', '99,94%', 'Tercapai'],
             ['Kecepatan Pemulihan', '1 Jam', '42 Menit', 'Melampaui'],
+            ['Enkripsi Data Lokal', 'AES-256', 'AES-256', 'Baru'],
           ],
         });
       } else {
@@ -468,18 +880,33 @@ function createLargeScaleBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: Doc
   return { oldBlocks, newBlocks };
 }
 
+function buildPresetBlocks(presetId: SamplePresetId): {
+  oldBlocks: DocxBuildBlock[];
+  newBlocks: DocxBuildBlock[];
+} {
+  switch (presetId) {
+    case 'pks':
+      return createPksBlocks();
+    case 'whitespace':
+      return createWhitespacePrecisionBlocks();
+    case 'style-only':
+      return createStyleOnlyBlocks();
+    case 'sop':
+      return createSopBlocks();
+    case 'identical':
+      return createIdenticalBlocks();
+    case 'large':
+      return createLargeScaleBlocks();
+  }
+}
+
 export function generateSampleDocxPair(presetId: SamplePresetMeta['id']): {
   meta: SamplePresetMeta;
   oldBuffer: ArrayBuffer;
   newBuffer: ArrayBuffer;
 } {
   const meta = SAMPLE_PRESETS.find((p) => p.id === presetId) ?? SAMPLE_PRESETS[0];
-  const { oldBlocks, newBlocks } =
-    presetId === 'pks'
-      ? createPksBlocks()
-      : presetId === 'sop'
-        ? createSopBlocks()
-        : createLargeScaleBlocks();
+  const { oldBlocks, newBlocks } = buildPresetBlocks(meta.id);
 
   const oldU8 = buildDocxBuffer(oldBlocks, {
     title: `${meta.title} (Asli)`,
@@ -492,7 +919,6 @@ export function generateSampleDocxPair(presetId: SamplePresetMeta['id']): {
     modified: '2026-11-25T14:30:00Z',
   });
 
-  // Return clean standalone ArrayBuffers
   const oldBuffer = new Uint8Array(oldU8).buffer;
   const newBuffer = new Uint8Array(newU8).buffer;
 

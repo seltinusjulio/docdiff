@@ -6,6 +6,8 @@ import {
   ChevronDown,
   ChevronUp,
   Link2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Unlink2,
   X,
@@ -64,6 +66,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [syncScroll, setSyncScroll] = useState(true);
+  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
   const [filter, setFilter] = useState<FilterType>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOnlyMatches, setSearchOnlyMatches] = useState(false);
@@ -299,6 +302,8 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
         options={options}
         onChangeOptions={onChangeOptions}
         onSelectChange={jumpToChange}
+        desktopCollapsed={desktopSidebarCollapsed}
+        onToggleDesktopCollapse={() => setDesktopSidebarCollapsed((v) => !v)}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={onCloseMobileSidebar}
       />
@@ -306,8 +311,35 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Workspace Control Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2.5">
-          {/* Left group: View mode + Filter segmented controls */}
+          {/* Left group: Sidebar collapse + View mode + Filter segmented controls */}
           <div className="flex flex-wrap items-center gap-2">
+            {/* Desktop Sidebar Toggle */}
+            <button
+              type="button"
+              onClick={() => setDesktopSidebarCollapsed((v) => !v)}
+              aria-expanded={!desktopSidebarCollapsed}
+              aria-label={
+                desktopSidebarCollapsed
+                  ? 'Tampilkan panel ringkasan'
+                  : 'Sembunyikan panel ringkasan'
+              }
+              title={
+                desktopSidebarCollapsed
+                  ? 'Tampilkan panel ringkasan & statistik'
+                  : 'Ciutkan panel ringkasan & statistik'
+              }
+              className="hidden lg:inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap shrink-0"
+            >
+              {desktopSidebarCollapsed ? (
+                <>
+                  <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Ringkasan</span>
+                </>
+              ) : (
+                <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+
             {/* View Mode Toggle */}
             <div
               role="group"

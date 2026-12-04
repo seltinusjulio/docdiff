@@ -1393,6 +1393,66 @@ export function computeDocumentDiff(
       ? 100
       : Math.round(((equalCount + modifiedCount * 0.5) / totalUnits) * 1000) / 10;
 
+  let oldCharCount = 0;
+  let oldWordCount = 0;
+  for (const block of oldBlocks) {
+    const counts = countBlockCharsAndWords(block);
+    oldCharCount += counts.chars;
+    oldWordCount += counts.words;
+  }
+
+  let newCharCount = 0;
+  let newWordCount = 0;
+  for (const block of newBlocks) {
+    const counts = countBlockCharsAndWords(block);
+    newCharCount += counts.chars;
+    newWordCount += counts.words;
+  }
+
+  let charsAdded = 0;
+  let charsRemoved = 0;
+  for (const row of rows) {
+    if (row.type === 'insert' && row.newBlock) {
+      charsAdded += countBlockCharsAndWords(row.newBlock).chars;
+    } else if (row.type === 'delete' && row.oldBlock) {
+      charsRemoved += countBlockCharsAndWords(row.oldBlock).chars;
+    } else if (row.type === 'modify') {
+      if (row.tableDiff) {
+        for (const tr of row.tableDiff.rows) {
+          for (const cell of tr.cells) {
+            if (cell.type === 'insert') {
+              charsAdded += (cell.newText ?? '').length;
+            } else if (cell.type === 'delete') {
+              charsRemoved += (cell.oldText ?? '').length;
+            } else if (cell.type === 'modify') {
+              if (cell.newSpans) {
+                for (const s of cell.newSpans) {
+                  if (s.type === 'insert') charsAdded += s.text.length;
+                }
+              }
+              if (cell.oldSpans) {
+                for (const s of cell.oldSpans) {
+                  if (s.type === 'delete') charsRemoved += s.text.length;
+                }
+              }
+            }
+          }
+        }
+      } else {
+        if (row.newSpans) {
+          for (const s of row.newSpans) {
+            if (s.type === 'insert') charsAdded += s.text.length;
+          }
+        }
+        if (row.oldSpans) {
+          for (const s of row.oldSpans) {
+            if (s.type === 'delete') charsRemoved += s.text.length;
+          }
+        }
+      }
+    }
+  }
+
   const stats: DiffStats = {
     totalRows: rows.length,
     equalCount,
@@ -1403,8 +1463,41 @@ export function computeDocumentDiff(
     imageChangeCount,
     totalChanges,
     similarityPercent,
+    oldCharCount,
+    newCharCount,
+    charDiffDelta: newCharCount - oldCharCount,
+    charsAdded,
+    charsRemoved,
+    oldWordCount,
+    newWordCount,
+    wordDiffDelta: newWordCount - oldWordCount,
     diffTimeMs: Math.max(1, Math.round((endTime - startTime) * 10) / 10),
   };
 
   return { rows, changeRowIndices, stats };
+}
+
+function countWordsInString(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+function countBlockCharsAndWords(block: DocBlock): { chars: number; words: number } {
+  if (block.kind === 'image') return { chars: 0, words: 0 };
+  if (block.kind === 'table' && block.tableRows) {
+    let chars = 0;
+    let words = 0;
+    for (const row of block.tableRows) {
+      for (const cell of row) {
+        chars += cell.length;
+        words += countWordsInString(cell);
+      }
+    }
+    return { chars, words };
+  }
+  return {
+    chars: block.text.length,
+    words: countWordsInString(block.text),
+  };
 }

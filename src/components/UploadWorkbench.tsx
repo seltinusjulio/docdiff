@@ -338,7 +338,7 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
             </h2>
             <p className="mt-1 text-sm text-slate-600">
               Muat pasangan berkas .docx asli yang dibuat langsung di peramban untuk menguji
-              akurasi perbandingan dan kinerja skala besar.
+              seluruh skenario perbandingan — teks, spasi/tab, gaya, tabel, gambar, hingga skala besar.
             </p>
           </div>
         </div>
@@ -355,8 +355,18 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
                     {preset.title}
                   </h3>
                   <span className="text-xs text-slate-500 tabular-nums">{preset.scaleLabel}</span>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    ·{' '}
+                    {preset.recommendedOptions.mode === 'full'
+                      ? 'Mode Gaya & Gambar'
+                      : 'Mode Teks Saja'}
+                  </span>
                 </div>
                 <p className="mt-0.5 text-xs leading-relaxed text-slate-600">{preset.subtitle}</p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  <span className="font-medium text-slate-600">Cakupan uji:</span>{' '}
+                  {preset.featureSummary}
+                </p>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">

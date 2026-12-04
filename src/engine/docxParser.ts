@@ -1251,14 +1251,55 @@ export interface DocxBuildImage {
 export interface DocxBuildBlock {
   kind: BlockKind;
   text?: string;
+  runs?: DocRun[];
   tableRows?: string[][];
+  tableCellStyles?: Array<Array<BlockStyle | undefined>>;
   style?: BlockStyle;
   image?: DocxBuildImage;
 }
 
+function buildRunPrXml(style?: BlockStyle): string {
+  if (!style) return '';
+  const rPrParts: string[] = [];
+  if (style.bold) rPrParts.push('<w:b/>');
+  if (style.italic) rPrParts.push('<w:i/>');
+  if (style.underline) rPrParts.push('<w:u w:val="single"/>');
+  if (style.strike) rPrParts.push('<w:strike/>');
+  if (style.color) {
+    rPrParts.push(`<w:color w:val="${style.color.replace(/^#/, '')}"/>`);
+  }
+  if (style.highlight) {
+    if (style.highlight.startsWith('#')) {
+      rPrParts.push(`<w:shd w:val="clear" w:color="auto" w:fill="${style.highlight.slice(1)}"/>`);
+    } else {
+      rPrParts.push(`<w:highlight w:val="${escapeXml(style.highlight)}"/>`);
+    }
+  }
+  if (style.fontSizePt) {
+    rPrParts.push(`<w:sz w:val="${Math.round(style.fontSizePt * 2)}"/>`);
+  }
+  if (style.fontFamily) {
+    rPrParts.push(`<w:rFonts w:ascii="${escapeXml(style.fontFamily)}"/>`);
+  }
+  return rPrParts.length > 0 ? `<w:rPr>${rPrParts.join('')}</w:rPr>` : '';
+}
+
+function buildRunContentXml(text: string): string {
+  const tokens = text.split(/(\t|\u00AD|\n)/);
+  let xml = '';
+  for (const token of tokens) {
+    if (!token) continue;
+    if (token === '\t') xml += '<w:tab/>';
+    else if (token === '\u00AD') xml += '<w:softHyphen/>';
+    else if (token === '\n') xml += '<w:br/>';
+    else xml += `<w:t xml:space="preserve">${escapeXml(token)}</w:t>`;
+  }
+  return xml;
+}
+
 /**
  * Generates a valid OOXML .docx binary archive (Uint8Array) locally in-memory,
- * including optional paragraph/run styles and embedded media images.
+ * including optional paragraph/run styles, per-cell table styles, and embedded media images.
  */
 export function buildDocxBuffer(
   blocks: DocxBuildBlock[],
@@ -1272,12 +1313,17 @@ export function buildDocxBuffer(
   for (const b of blocks) {
     if (b.kind === 'table' && b.tableRows && b.tableRows.length > 0) {
       const trs = b.tableRows
-        .map((row) => {
+        .map((row, rowIdx) => {
           const tcs = row
-            .map(
-              (cell) =>
-                `<w:tc><w:p><w:r><w:t xml:space="preserve">${escapeXml(cell)}</w:t></w:r></w:p></w:tc>`,
-            )
+            .map((cell, colIdx) => {
+              const cellStyle = b.tableCellStyles?.[rowIdx]?.[colIdx];
+              const cellAlign = cellStyle?.align
+                ? `<w:pPr><w:jc w:val="${cellStyle.align === 'justify' ? 'both' : cellStyle.align}"/></w:pPr>`
+                : '';
+              const cellRPr = buildRunPrXml(cellStyle);
+              const cellContent = buildRunContentXml(cell);
+              return `<w:tc><w:p>${cellAlign}<w:r>${cellRPr}${cellContent}</w:r></w:p></w:tc>`;
+            })
             .join('');
           return `<w:tr>${tcs}</w:tr>`;
         })
@@ -1300,7 +1346,6 @@ export function buildDocxBuffer(
       continue;
     }
 
-    const text = b.text ?? '';
     const pPrParts: string[] = [];
     if (b.kind === 'heading1') pPrParts.push('<w:pStyle w:val="Heading1"/>');
     else if (b.kind === 'heading2') pPrParts.push('<w:pStyle w:val="Heading2"/>');
@@ -1314,33 +1359,21 @@ export function buildDocxBuffer(
     }
     const pPr = pPrParts.length > 0 ? `<w:pPr>${pPrParts.join('')}</w:pPr>` : '';
 
-    const rPrParts: string[] = [];
-    if (b.style?.bold) rPrParts.push('<w:b/>');
-    if (b.style?.italic) rPrParts.push('<w:i/>');
-    if (b.style?.underline) rPrParts.push('<w:u w:val="single"/>');
-    if (b.style?.strike) rPrParts.push('<w:strike/>');
-    if (b.style?.color) {
-      rPrParts.push(`<w:color w:val="${b.style.color.replace(/^#/, '')}"/>`);
+    if (b.runs && b.runs.length > 0) {
+      const runsXml = b.runs
+        .map((run) => {
+          const mergedStyle: BlockStyle | undefined =
+            b.style || run.style ? { ...b.style, ...run.style } : undefined;
+          return `<w:r>${buildRunPrXml(mergedStyle)}${buildRunContentXml(run.text)}</w:r>`;
+        })
+        .join('');
+      bodyParts.push(`<w:p>${pPr}${runsXml}</w:p>`);
+      continue;
     }
-    if (b.style?.highlight) {
-      if (b.style.highlight.startsWith('#')) {
-        rPrParts.push(`<w:shd w:val="clear" w:color="auto" w:fill="${b.style.highlight.slice(1)}"/>`);
-      } else {
-        rPrParts.push(`<w:highlight w:val="${escapeXml(b.style.highlight)}"/>`);
-      }
-    }
-    if (b.style?.fontSizePt) {
-      rPrParts.push(`<w:sz w:val="${Math.round(b.style.fontSizePt * 2)}"/>`);
-    }
-    if (b.style?.fontFamily) {
-      rPrParts.push(`<w:rFonts w:ascii="${escapeXml(b.style.fontFamily)}"/>`);
-    }
-    const rPr = rPrParts.length > 0 ? `<w:rPr>${rPrParts.join('')}</w:rPr>` : '';
 
-    const runContent = text
-      .split('\t')
-      .map((seg) => (seg ? `<w:t xml:space="preserve">${escapeXml(seg)}</w:t>` : ''))
-      .join('<w:tab/>');
+    const text = b.text ?? '';
+    const rPr = buildRunPrXml(b.style);
+    const runContent = buildRunContentXml(text);
 
     bodyParts.push(`<w:p>${pPr}<w:r>${rPr}${runContent}</w:r></w:p>`);
   }

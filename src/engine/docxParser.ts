@@ -1232,6 +1232,7 @@ export function parseDocxBuffer(
   return {
     fileName,
     fileSize,
+    format: 'docx',
     blocks,
     wordCount,
     tableCount,

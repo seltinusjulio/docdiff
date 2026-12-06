@@ -69,9 +69,13 @@ export interface EmbeddedFont {
   data: Uint8Array;
 }
 
+export type DocumentFormat = 'docx' | 'pdf';
+
 export interface ParsedDocument {
   fileName: string;
   fileSize: number;
+  format?: DocumentFormat;
+  pageCount?: number;
   blocks: DocBlock[];
   wordCount: number;
   tableCount: number;
@@ -79,6 +83,8 @@ export interface ParsedDocument {
   parseTimeMs: number;
   metadata: DocMetadata;
   embeddedFonts?: EmbeddedFont[];
+  /** Preserved raw PDF binary for full page-by-page visual canvas comparison */
+  rawPdfBytes?: Uint8Array;
 }
 
 export type WordSpanType = 'equal' | 'insert' | 'delete';
@@ -183,11 +189,11 @@ export interface DiffResult {
 }
 
 export type FilterType = 'all' | 'changes' | 'insert' | 'delete' | 'modify';
-export type ViewMode = 'split' | 'unified';
+export type ViewMode = 'split' | 'unified' | 'visual';
 
 export interface PdfExportOptions {
   scope: 'all' | 'changes';
-  layout: 'split' | 'unified';
+  layout: 'split' | 'unified' | 'visual';
   includeSummary: boolean;
   includeLineNumbers: boolean;
   fileName: string;

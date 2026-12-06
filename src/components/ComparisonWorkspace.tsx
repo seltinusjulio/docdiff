@@ -1,4 +1,13 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -28,6 +37,10 @@ import {
   type ViewportScrollAnchor,
   type VirtualizedDiffHandle,
 } from './VirtualizedDiffViewport';
+
+const PdfVisualDiffViewport = lazy(() =>
+  import('./PdfVisualDiffViewport').then((m) => ({ default: m.PdfVisualDiffViewport })),
+);
 
 interface ComparisonWorkspaceProps {
   docA: ParsedDocument;
@@ -64,7 +77,11 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
   onChangeOptions,
   onSwapDocs,
 }) => {
-  const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const isPdfVsPdf = Boolean(
+    docA.format === 'pdf' && docB.format === 'pdf' && docA.rawPdfBytes && docB.rawPdfBytes,
+  );
+  const [viewMode, setViewMode] = useState<ViewMode>(() => (isPdfVsPdf ? 'visual' : 'split'));
+  const effectiveViewMode: ViewMode = viewMode === 'visual' && !isPdfVsPdf ? 'split' : viewMode;
   const [syncScroll, setSyncScroll] = useState(true);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
   const [filter, setFilter] = useState<FilterType>('all');
@@ -202,19 +219,21 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
   const handleFilterChange = useCallback(
     (nextFilter: FilterType) => {
       if (nextFilter === filter) return;
-      captureAnchorBeforeTransition(nextFilter, viewMode);
+      captureAnchorBeforeTransition(nextFilter, effectiveViewMode);
       setFilter(nextFilter);
     },
-    [filter, viewMode, captureAnchorBeforeTransition],
+    [filter, effectiveViewMode, captureAnchorBeforeTransition],
   );
 
   const handleViewModeChange = useCallback(
     (nextMode: ViewMode) => {
-      if (nextMode === viewMode) return;
-      captureAnchorBeforeTransition(filter, nextMode);
+      if (nextMode === effectiveViewMode) return;
+      if (effectiveViewMode !== 'visual' && nextMode !== 'visual') {
+        captureAnchorBeforeTransition(filter, nextMode);
+      }
       setViewMode(nextMode);
     },
-    [filter, viewMode, captureAnchorBeforeTransition],
+    [filter, effectiveViewMode, captureAnchorBeforeTransition],
   );
 
   const jumpToChange = useCallback(
@@ -228,6 +247,19 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
       const targetRow = diff.rows[rawRowIdx];
       if (!targetRow) return;
 
+      // Switch to structured text diff view when user clicks a specific change item in sidebar
+      if (effectiveViewMode === 'visual') {
+        pendingAnchorRef.current = {
+          rowId: targetRow.id,
+          changeIndex: wrapped,
+          alignTopOffset: 72,
+          targetFilter: filter,
+          targetViewMode: 'split',
+        };
+        setViewMode('split');
+        return;
+      }
+
       const posInVisible = visibleRows.findIndex((r) => r.id === targetRow.id);
       if (posInVisible !== -1) {
         viewportRef.current?.scrollToFilteredIndex(posInVisible);
@@ -237,7 +269,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
           changeIndex: wrapped,
           alignTopOffset: 72,
           targetFilter: 'all',
-          targetViewMode: viewMode,
+          targetViewMode: effectiveViewMode,
         };
         if (trimmedQuery) {
           suppressNextSearchAutoScrollRef.current = true;
@@ -246,7 +278,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
         setSearchOnlyMatches(false);
       }
     },
-    [diff, visibleRows, trimmedQuery, viewMode],
+    [diff, visibleRows, trimmedQuery, effectiveViewMode, filter],
   );
 
   // Keyboard shortcuts: Ctrl/Cmd+F focuses search bar; Alt+Down / Alt+Up steps changes
@@ -346,12 +378,26 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
               aria-label="Mode tampilan perbandingan"
               className="inline-flex items-center rounded-md bg-slate-100 p-0.5"
             >
+              {isPdfVsPdf && (
+                <button
+                  type="button"
+                  onClick={() => handleViewModeChange('visual')}
+                  aria-pressed={effectiveViewMode === 'visual'}
+                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    effectiveViewMode === 'visual'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Halaman PDF
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleViewModeChange('split')}
-                aria-pressed={viewMode === 'split'}
+                aria-pressed={effectiveViewMode === 'split'}
                 className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  viewMode === 'split'
+                  effectiveViewMode === 'split'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -361,9 +407,9 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => handleViewModeChange('unified')}
-                aria-pressed={viewMode === 'unified'}
+                aria-pressed={effectiveViewMode === 'unified'}
                 className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  viewMode === 'unified'
+                  effectiveViewMode === 'unified'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -372,34 +418,37 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
               </button>
             </div>
 
-            {/* Filter Tabs */}
-            <div
-              role="group"
-              aria-label="Filter jenis perubahan"
-              className="inline-flex items-center rounded-md bg-slate-100 p-0.5 overflow-x-auto max-w-full"
-            >
-              {FILTER_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => handleFilterChange(opt.id)}
-                  aria-pressed={filter === opt.id}
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    filter === opt.id
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            {/* Filter Tabs (for structured text/block modes) */}
+            {effectiveViewMode !== 'visual' && (
+              <div
+                role="group"
+                aria-label="Filter jenis perubahan"
+                className="inline-flex items-center rounded-md bg-slate-100 p-0.5 overflow-x-auto max-w-full"
+              >
+                {FILTER_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleFilterChange(opt.id)}
+                    aria-pressed={filter === opt.id}
+                    className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      filter === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Right group: In-Document Search Bar + Swap + Change Stepper */}
           <div className="flex flex-wrap items-center gap-2">
             {/* Search Bar with inline match counter & prev/next controls */}
-            <div className="flex h-8 items-center rounded-md border border-slate-200 bg-slate-50 focus-within:border-slate-900 focus-within:bg-white">
+            {effectiveViewMode !== 'visual' && (
+              <div className="flex h-8 items-center rounded-md border border-slate-200 bg-slate-50 focus-within:border-slate-900 focus-within:bg-white">
               <div className="relative flex items-center">
                 <Search
                   className="pointer-events-none ml-2.5 h-3.5 w-3.5 shrink-0 text-slate-400"
@@ -470,9 +519,10 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
                 </div>
               )}
             </div>
+            )}
 
             {/* Sync Scroll Toggle (visible in side-by-side mode on desktop) */}
-            {viewMode === 'split' && (
+            {effectiveViewMode === 'split' && (
               <button
                 type="button"
                 onClick={() => setSyncScroll((v) => !v)}
@@ -512,31 +562,33 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
             </button>
 
             {/* Change Stepper */}
-            <div className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-white">
-              <button
-                type="button"
-                onClick={() => jumpToChange(activeChangeIndex - 1)}
-                disabled={totalChanges === 0}
-                aria-label="Perubahan sebelumnya"
-                title="Perubahan sebelumnya (Alt+Atas)"
-                className="flex h-full items-center px-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
-              >
-                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-              <span className="border-x border-slate-200 px-2.5 font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap">
-                {totalChanges > 0 ? `${activeChangeIndex + 1} / ${totalChanges}` : '0 / 0'}
-              </span>
-              <button
-                type="button"
-                onClick={() => jumpToChange(activeChangeIndex + 1)}
-                disabled={totalChanges === 0}
-                aria-label="Perubahan berikutnya"
-                title="Perubahan berikutnya (Alt+Bawah)"
-                className="flex h-full items-center px-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
-              >
-                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
+            {effectiveViewMode !== 'visual' && (
+              <div className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-white">
+                <button
+                  type="button"
+                  onClick={() => jumpToChange(activeChangeIndex - 1)}
+                  disabled={totalChanges === 0}
+                  aria-label="Perubahan sebelumnya"
+                  title="Perubahan sebelumnya (Alt+Atas)"
+                  className="flex h-full items-center px-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <span className="border-x border-slate-200 px-2.5 font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap">
+                  {totalChanges > 0 ? `${activeChangeIndex + 1} / ${totalChanges}` : '0 / 0'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => jumpToChange(activeChangeIndex + 1)}
+                  disabled={totalChanges === 0}
+                  aria-label="Perubahan berikutnya"
+                  title="Perubahan berikutnya (Alt+Bawah)"
+                  className="flex h-full items-center px-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -601,7 +653,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
         )}
 
         {/* Filter / Search Status Strip */}
-        {(filter !== 'all' || trimmedQuery !== '' || recalculating) && (
+        {effectiveViewMode !== 'visual' && (filter !== 'all' || trimmedQuery !== '' || recalculating) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/80 px-4 py-1.5 text-xs text-slate-600">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
               {recalculating ? (
@@ -648,28 +700,46 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
           </div>
         )}
 
-        {/* Virtualized Diff Stream */}
-        <VirtualizedDiffViewport
-          ref={viewportRef}
-          rows={visibleRows}
-          viewMode={viewMode}
-          compareMode={options.mode}
-          syncScroll={syncScroll}
-          docAName={docA.fileName}
-          docBName={docB.fileName}
-          activeRowId={activeRowId}
-          activeSearchRowId={activeSearchRowId}
-          searchQuery={trimmedQuery}
-          hasNoChanges={diff.stats.totalChanges === 0}
-          totalDocRows={diff.rows.length}
-          onEnableFullMode={
-            options.mode === 'text'
-              ? () => onChangeOptions({ ...options, mode: 'full' })
-              : undefined
-          }
-          onSelectRow={handleRowSelect}
-          onResetFilters={handleResetFilters}
-        />
+        {/* Active Viewport: Full-Page Rendered PDF Visual Diff OR Structured Virtualized Diff */}
+        {effectiveViewMode === 'visual' && docA.rawPdfBytes && docB.rawPdfBytes ? (
+          <Suspense
+            fallback={
+              <div className="flex flex-1 flex-col items-center justify-center bg-slate-100/80 text-xs text-slate-600">
+                <span className="h-6 w-6 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
+                <p className="mt-3 font-medium text-slate-800">Menyiapkan tampilan halaman PDF...</p>
+              </div>
+            }
+          >
+            <PdfVisualDiffViewport
+              pdfBytesA={docA.rawPdfBytes}
+              pdfBytesB={docB.rawPdfBytes}
+              docAName={docA.fileName}
+              docBName={docB.fileName}
+            />
+          </Suspense>
+        ) : (
+          <VirtualizedDiffViewport
+            ref={viewportRef}
+            rows={visibleRows}
+            viewMode={effectiveViewMode === 'unified' ? 'unified' : 'split'}
+            compareMode={options.mode}
+            syncScroll={syncScroll}
+            docAName={docA.fileName}
+            docBName={docB.fileName}
+            activeRowId={activeRowId}
+            activeSearchRowId={activeSearchRowId}
+            searchQuery={trimmedQuery}
+            hasNoChanges={diff.stats.totalChanges === 0}
+            totalDocRows={diff.rows.length}
+            onEnableFullMode={
+              options.mode === 'text'
+                ? () => onChangeOptions({ ...options, mode: 'full' })
+                : undefined
+            }
+            onSelectRow={handleRowSelect}
+            onResetFilters={handleResetFilters}
+          />
+        )}
       </main>
     </div>
   );

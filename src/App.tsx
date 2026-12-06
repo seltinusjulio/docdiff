@@ -5,23 +5,36 @@ import { ExportPdfModal } from './components/ExportPdfModal';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { TopBar } from './components/TopBar';
 import { UploadWorkbench } from './components/UploadWorkbench';
-import { computeDiffAsync, parseDocxAsync } from './engine/diffService';
+import { computeDiffAsync, parseDocumentAsync } from './engine/diffService';
 import {
   generateSampleDocxPair,
   SAMPLE_PRESETS,
   type SamplePresetMeta,
 } from './engine/sampleDocuments';
-import type { CompareMode, DiffOptions, DiffResult, ParsedDocument } from './types/diff';
+import type {
+  CompareMode,
+  DiffOptions,
+  DiffResult,
+  DocumentFormat,
+  ParsedDocument,
+} from './types/diff';
 import { isTauriDesktop, saveBinaryFile } from './utils/desktopBridge';
 import { useEmbeddedDocumentFonts } from './utils/embeddedFontLoader';
 
-async function saveDocxBinary(buffer: ArrayBuffer, fileName: string): Promise<boolean> {
+async function saveSampleBinary(
+  buffer: ArrayBuffer,
+  fileName: string,
+  format: DocumentFormat = 'docx',
+): Promise<boolean> {
+  const isPdf = format === 'pdf' || fileName.toLowerCase().endsWith('.pdf');
   const result = await saveBinaryFile({
     bytes: new Uint8Array(buffer),
     fileName,
-    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    filterName: 'Dokumen Word (.docx)',
-    extensions: ['docx'],
+    mimeType: isPdf
+      ? 'application/pdf'
+      : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    filterName: isPdf ? 'Dokumen PDF (.pdf)' : 'Dokumen Word (.docx)',
+    extensions: [isPdf ? 'pdf' : 'docx'],
   });
   return result.saved;
 }
@@ -88,7 +101,7 @@ export default function App() {
     setLoadingState((prev) => ({ ...prev, [side]: true }));
     try {
       const buffer = await file.arrayBuffer();
-      const parsed = await parseDocxAsync(buffer, file.name, file.size);
+      const parsed = await parseDocumentAsync(buffer, file.name, file.size);
       if (reqSeq !== parseSeqRef.current[side]) return;
       if (side === 'A') setDocA(parsed);
       else setDocB(parsed);
@@ -97,7 +110,7 @@ export default function App() {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : `Gagal membaca berkas "${file.name}". Pastikan berkas berformat .docx.`,
+          : `Gagal membaca berkas "${file.name}". Pastikan berkas berformat .docx atau .pdf.`,
       );
     } finally {
       if (reqSeq === parseSeqRef.current[side]) {
@@ -126,7 +139,9 @@ export default function App() {
 
   const handleStartCompare = useCallback(() => {
     if (!docA || !docB) {
-      setErrorMessage('Mohon pilih kedua berkas DOCX (Dokumen Asli dan Dokumen Revisi) terlebih dahulu.');
+      setErrorMessage(
+        'Mohon pilih kedua berkas DOCX atau PDF (Dokumen Asli dan Dokumen Revisi) terlebih dahulu.',
+      );
       return;
     }
     void runComparison(docA, docB, options, false);
@@ -148,8 +163,8 @@ export default function App() {
         setOptions(effectiveOptions);
 
         const [parsedA, parsedB] = await Promise.all([
-          parseDocxAsync(oldBuffer, meta.originalName, oldBuffer.byteLength),
-          parseDocxAsync(newBuffer, meta.revisedName, newBuffer.byteLength),
+          parseDocumentAsync(oldBuffer, meta.originalName, oldBuffer.byteLength),
+          parseDocumentAsync(newBuffer, meta.revisedName, newBuffer.byteLength),
         ]);
         if (reqSeq !== compareSeqRef.current) return;
         setDocA(parsedA);
@@ -174,24 +189,25 @@ export default function App() {
 
   const handleDownloadSamplePair = useCallback((presetId: SamplePresetMeta['id']) => {
     const { meta, oldBuffer, newBuffer } = generateSampleDocxPair(presetId);
+    const fmt: DocumentFormat = meta.format ?? 'docx';
     if (isTauriDesktop()) {
       void (async () => {
         try {
-          const savedA = await saveDocxBinary(oldBuffer, meta.originalName);
+          const savedA = await saveSampleBinary(oldBuffer, meta.originalName, fmt);
           if (savedA) {
-            await saveDocxBinary(newBuffer, meta.revisedName);
+            await saveSampleBinary(newBuffer, meta.revisedName, fmt);
           }
         } catch (err) {
           setErrorMessage(
-            err instanceof Error ? err.message : 'Gagal menyimpan contoh berkas DOCX.',
+            err instanceof Error ? err.message : 'Gagal menyimpan contoh berkas.',
           );
         }
       })();
       return;
     }
-    void saveDocxBinary(oldBuffer, meta.originalName);
+    void saveSampleBinary(oldBuffer, meta.originalName, fmt);
     setTimeout(() => {
-      void saveDocxBinary(newBuffer, meta.revisedName);
+      void saveSampleBinary(newBuffer, meta.revisedName, fmt);
     }, 250);
   }, []);
 

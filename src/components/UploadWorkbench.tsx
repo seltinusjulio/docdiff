@@ -107,7 +107,7 @@ const DropZoneCard: React.FC<DropZoneCardProps> = ({
           type="file"
           tabIndex={-1}
           aria-hidden="true"
-          accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          accept=".docx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf"
           onChange={(e) => {
             handleFiles(e.target.files);
             e.target.value = '';
@@ -118,8 +118,10 @@ const DropZoneCard: React.FC<DropZoneCardProps> = ({
         {isLoading ? (
           <div className="mt-6 flex min-h-[124px] flex-col items-center justify-center text-center">
             <div className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
-            <p className="mt-3 text-sm font-medium text-slate-700">Membaca struktur DOCX...</p>
-            <p className="mt-1 text-xs text-slate-500">Mengekstrak paragraf dan tabel secara lokal</p>
+            <p className="mt-3 text-sm font-medium text-slate-700">Membaca struktur dokumen...</p>
+            <p className="mt-1 text-xs text-slate-500">
+              Mengekstrak paragraf, halaman, dan tabel secara lokal
+            </p>
           </div>
         ) : doc ? (
           <div className="mt-5 min-h-[124px]">
@@ -132,7 +134,17 @@ const DropZoneCard: React.FC<DropZoneCardProps> = ({
                   {doc.fileName}
                 </p>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
+                  <span className="font-mono font-medium uppercase text-slate-700">
+                    {doc.format === 'pdf' ? 'PDF' : 'DOCX'}
+                  </span>
+                  <span aria-hidden="true">·</span>
                   <span>{formatBytes(doc.fileSize)}</span>
+                  {doc.pageCount && doc.pageCount > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{doc.pageCount.toLocaleString('id-ID')} halaman</span>
+                    </>
+                  )}
                   <span aria-hidden="true">·</span>
                   <span>{doc.blocks.length.toLocaleString('id-ID')} bagian</span>
                   <span aria-hidden="true">·</span>
@@ -173,15 +185,15 @@ const DropZoneCard: React.FC<DropZoneCardProps> = ({
             <Upload className="h-6 w-6 text-slate-400" aria-hidden="true" />
             <p className="mt-3 text-sm text-slate-700">{helperText}</p>
             <p className="mt-1 text-xs text-slate-500">
-              Seret berkas .docx ke area ini atau pilih dari perangkat Anda
+              Seret berkas .docx atau .pdf ke area ini atau pilih dari perangkat Anda
             </p>
             <button
               type="button"
               onClick={() => inputRef.current?.click()}
-              aria-label={`Pilih berkas DOCX untuk ${label}`}
+              aria-label={`Pilih berkas DOCX atau PDF untuk ${label}`}
               className="mt-4 inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
             >
-              Pilih Berkas DOCX
+              Pilih Berkas DOCX / PDF
             </button>
           </div>
         )}
@@ -216,11 +228,12 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
       {/* Focal Header */}
       <section id="area-unggah" className="max-w-2xl">
         <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl [text-wrap:balance]">
-          Bandingkan dokumen DOCX secara instan dan privat
+          Bandingkan dokumen DOCX &amp; PDF secara instan dan privat
         </h1>
         <p className="mt-2.5 text-sm leading-relaxed text-slate-600 sm:text-base [text-wrap:balance]">
-          Alternatif ringan pengganti Compare Microsoft Word. Pembacaan berkas, analisis
-          perbedaan, hingga ekspor PDF berjalan 100% offline di peramban Anda.
+          Alternatif ringan pengganti Compare Microsoft Word — mendukung perbandingan DOCX, PDF,
+          maupun lintas format DOCX vs PDF. Semua pemrosesan hingga ekspor PDF berjalan 100%
+          offline di perangkat Anda.
         </p>
       </section>
 
@@ -236,12 +249,12 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
       )}
 
       {/* Dual Dropzones + Swap Control */}
-      <section aria-label="Area unggah dua dokumen DOCX" className="mt-6">
+      <section aria-label="Area unggah dua dokumen DOCX atau PDF" className="mt-6">
         <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-[1fr_auto_1fr]">
           <DropZoneCard
             side="A"
             label="Dokumen Asli (A)"
-            helperText="Unggah versi awal atau naskah acuan (.docx)"
+            helperText="Unggah versi awal atau naskah acuan (.docx / .pdf)"
             doc={docA}
             isLoading={loadingA}
             onSelect={(file) => onFileSelected('A', file)}
@@ -264,7 +277,7 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
           <DropZoneCard
             side="B"
             label="Dokumen Revisi (B)"
-            helperText="Unggah versi pembaruan atau naskah revisi (.docx)"
+            helperText="Unggah versi pembaruan atau naskah revisi (.docx / .pdf)"
             doc={docB}
             isLoading={loadingB}
             onSelect={(file) => onFileSelected('B', file)}
@@ -337,8 +350,9 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
               Contoh Dokumen Siap Uji
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Muat pasangan berkas .docx asli yang dibuat langsung di peramban untuk menguji
-              seluruh skenario perbandingan — teks, spasi/tab, gaya, tabel, gambar, hingga skala besar.
+              Muat pasangan berkas .docx maupun .pdf asli yang dibuat langsung di peramban untuk
+              menguji seluruh skenario perbandingan — teks, spasi/tab, gaya, tabel, gambar, hingga
+              skala besar.
             </p>
           </div>
         </div>
@@ -374,11 +388,11 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
                   type="button"
                   onClick={() => onDownloadSamplePair(preset.id)}
                   disabled={isAnyLoading || comparing}
-                  aria-label={`Unduh contoh berkas DOCX untuk ${preset.title}`}
+                  aria-label={`Unduh contoh berkas ${preset.format === 'pdf' ? 'PDF' : 'DOCX'} untuk ${preset.title}`}
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Unduh .docx</span>
+                  <span>{preset.format === 'pdf' ? 'Unduh .pdf' : 'Unduh .docx'}</span>
                 </button>
                 <button
                   type="button"

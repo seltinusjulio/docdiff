@@ -1,6 +1,12 @@
 import { computeDocumentDiff } from './diffAlgorithm';
 import { parseDocxBuffer } from './docxParser';
-import type { DiffOptions, DiffResult, DocBlock, ParsedDocument } from '../types/diff';
+import type {
+  DiffOptions,
+  DiffResult,
+  DocBlock,
+  DocumentFormat,
+  ParsedDocument,
+} from '../types/diff';
 import type { WorkerRequest, WorkerResponse } from './diffWorker';
 
 type PendingTask = {
@@ -125,6 +131,70 @@ export async function parseDocxAsync(
       }
     }
   });
+}
+
+/**
+ * Detects whether a binary buffer / file name represents a PDF or DOCX document.
+ */
+export function detectDocumentFormat(
+  bytes: Uint8Array,
+  fileName: string,
+): DocumentFormat | 'unknown' {
+  // Check "%PDF-" signature within first 1024 bytes
+  const pdfLimit = Math.min(bytes.byteLength, 1024);
+  for (let i = 0; i <= pdfLimit - 5; i++) {
+    if (
+      bytes[i] === 0x25 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x44 &&
+      bytes[i + 3] === 0x46 &&
+      bytes[i + 4] === 0x2d
+    ) {
+      return 'pdf';
+    }
+  }
+
+  // Check ZIP local file header ("PK\x03\x04") used by OOXML .docx
+  if (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04
+  ) {
+    return 'docx';
+  }
+
+  const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith('.pdf')) return 'pdf';
+  if (lower.endsWith('.docx')) return 'docx';
+  return 'unknown';
+}
+
+/**
+ * Unified local parser supporting both .docx and .pdf documents.
+ * Lazily loads the PDF.js parser only when a PDF file is opened.
+ */
+export async function parseDocumentAsync(
+  buffer: ArrayBuffer,
+  fileName: string,
+  fileSize: number,
+): Promise<ParsedDocument> {
+  const bytes = new Uint8Array(buffer);
+  const format = detectDocumentFormat(bytes, fileName);
+
+  if (format === 'pdf') {
+    const { parsePdfBuffer } = await import('./pdfParser');
+    return parsePdfBuffer(bytes, fileName, fileSize);
+  }
+
+  if (format === 'docx') {
+    return parseDocxAsync(buffer, fileName, fileSize);
+  }
+
+  throw new Error(
+    `Format berkas "${fileName}" tidak didukung. Pilih dokumen berformat .docx atau .pdf yang valid.`,
+  );
 }
 
 export async function computeDiffAsync(

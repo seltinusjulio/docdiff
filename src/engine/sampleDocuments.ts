@@ -1,8 +1,10 @@
-import type { DiffOptions } from '../types/diff';
+import { jsPDF } from 'jspdf';
+import type { DiffOptions, DocumentFormat } from '../types/diff';
 import { buildDocxBuffer, type DocxBuildBlock } from './docxParser';
 
 export type SamplePresetId =
   | 'pks'
+  | 'pdf-kontrak'
   | 'whitespace'
   | 'style-only'
   | 'sop'
@@ -11,6 +13,7 @@ export type SamplePresetId =
 
 export interface SamplePresetMeta {
   id: SamplePresetId;
+  format?: DocumentFormat;
   title: string;
   subtitle: string;
   originalName: string;
@@ -23,6 +26,7 @@ export interface SamplePresetMeta {
 export const SAMPLE_PRESETS: SamplePresetMeta[] = [
   {
     id: 'pks',
+    format: 'docx',
     title: 'Perjanjian Kerja Sama (PKS) Layanan Cloud — Uji Menyeluruh',
     subtitle:
       'Skenario lengkap: edit pasal, baris/sel/gaya/tab dalam tabel, format sebagian teks, tab awal paragraf, dan diagram arsitektur.',
@@ -32,6 +36,23 @@ export const SAMPLE_PRESETS: SamplePresetMeta[] = [
     featureSummary: 'Teks, tabel (baris/sel/gaya/tab), format parsial, spasi/tab & gambar',
     recommendedOptions: {
       mode: 'full',
+      ignoreWhitespace: false,
+      ignoreCase: false,
+      ignoreSoftHyphen: false,
+    },
+  },
+  {
+    id: 'pdf-kontrak',
+    format: 'pdf',
+    title: 'Perbandingan Berkas PDF — Addendum Kontrak Pengadaan',
+    subtitle:
+      'Pasangan berkas .pdf asli 2 halaman lengkap dengan judul, paragraf, daftar syarat, dan tabel harga untuk uji banding PDF lokal.',
+    originalName: 'Addendum-Pengadaan-v1.pdf',
+    revisedName: 'Addendum-Pengadaan-v2.pdf',
+    scaleLabel: 'PDF · 2 halaman · Termasuk tabel',
+    featureSummary: 'Ekstraksi teks PDF multi-halaman, deteksi judul, daftar & tabel PDF',
+    recommendedOptions: {
+      mode: 'text',
       ignoreWhitespace: false,
       ignoreCase: false,
       ignoreSoftHyphen: false,
@@ -880,7 +901,129 @@ function createLargeScaleBlocks(): { oldBlocks: DocxBuildBlock[]; newBlocks: Doc
   return { oldBlocks, newBlocks };
 }
 
-function buildPresetBlocks(presetId: SamplePresetId): {
+function buildSamplePdfBuffer(variant: 'v1' | 'v2'): ArrayBuffer {
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const isV2 = variant === 'v2';
+
+  doc.setProperties({
+    title: isV2
+      ? 'Addendum Kontrak Pengadaan Perangkat Jaringan (Revisi 2)'
+      : 'Addendum Kontrak Pengadaan Perangkat Jaringan (Versi 1)',
+    author: isV2 ? 'Divisi Legal & Pengadaan' : 'Divisi Pengadaan',
+  });
+
+  // Page 1
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text('ADDENDUM KONTRAK PENGADAAN PERANGKAT JARINGAN', 48, 60);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(11);
+  doc.text(
+    isV2
+      ? 'Nomor: 108/ADD-PRK/XI/2026 — Berlaku efektif mulai 1 Desember 2026 antara PT Sinar Jaringan dan PT Mitra Nusantara.'
+      : 'Nomor: 108/ADD-PRK/X/2025 — Berlaku efektif mulai 1 November 2025 antara PT Sinar Jaringan dan PT Mitra Nusantara.',
+    48,
+    92,
+    { maxWidth: 495 },
+  );
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.text('1. Ruang Lingkup Pembaruan', 48, 140);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(11);
+  doc.text(
+    isV2
+      ? 'Pihak Kedua wajib memasok perangkat router inti generasi terbaru, lisensi pemantauan 24/7, serta layanan instalasi penuh di kantor pusat Jakarta dan cabang Surabaya.'
+      : 'Pihak Kedua wajib memasok perangkat router inti standar, lisensi pemantauan jam kerja, serta layanan instalasi di kantor pusat Jakarta.',
+    48,
+    164,
+    { maxWidth: 495 },
+  );
+
+  doc.text(
+    isV2
+      ? '- Garansi penggantian perangkat rusak (NBD replacement) berlaku selama 36 bulan kalender.'
+      : '- Garansi penggantian perangkat rusak berlaku selama 12 bulan kalender.',
+    54,
+    210,
+  );
+  doc.text(
+    isV2
+      ? '- Waktu pengiriman maksimal 10 hari kerja sejak surat pesanan diterima secara resmi.'
+      : '- Waktu pengiriman maksimal 21 hari kerja sejak surat pesanan diterima.',
+    54,
+    230,
+  );
+  if (isV2) {
+    doc.text(
+      '- Pelatihan operasional untuk 6 teknisi internal dilaksanakan tanpa biaya tambahan.',
+      54,
+      250,
+    );
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.text('2. Rincian Biaya dan Jadwal Pengiriman', 48, 294);
+
+  const tableRows = isV2
+    ? [
+        ['Komponen', 'Jumlah', 'Harga Satuan', 'Subtotal'],
+        ['Router Inti X9', '4 Unit', 'Rp 32.000.000', 'Rp 128.000.000'],
+        ['Switch Distribusi', '8 Unit', 'Rp 14.500.000', 'Rp 116.000.000'],
+        ['Lisensi Monitoring', '1 Paket', 'Rp 24.000.000', 'Rp 24.000.000'],
+        ['Dukungan 24/7', '1 Tahun', 'Rp 18.000.000', 'Rp 18.000.000'],
+      ]
+    : [
+        ['Komponen', 'Jumlah', 'Harga Satuan', 'Subtotal'],
+        ['Router Inti X9', '2 Unit', 'Rp 35.000.000', 'Rp 70.000.000'],
+        ['Switch Distribusi', '6 Unit', 'Rp 14.500.000', 'Rp 87.000.000'],
+        ['Lisensi Monitoring', '1 Paket', 'Rp 18.000.000', 'Rp 18.000.000'],
+      ];
+
+  let y = 324;
+  const colX = [48, 210, 310, 430];
+  for (let r = 0; r < tableRows.length; r++) {
+    doc.setFont('helvetica', r === 0 ? 'bold' : 'normal');
+    doc.setFontSize(10.5);
+    const row = tableRows[r];
+    for (let c = 0; c < row.length; c++) {
+      doc.text(row[c], colX[c], y);
+    }
+    y += 20;
+  }
+
+  // Page 2
+  doc.addPage();
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.text('3. Ketentuan Pembayaran dan Penutup', 48, 60);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(11);
+  doc.text(
+    isV2
+      ? 'Pembayaran dilakukan dalam dua termin sebesar 40% saat berita acara penerimaan barang dan 60% setelah uji fungsi dinyatakan lulus penuh.'
+      : 'Pembayaran dilakukan sekaligus 100% dalam waktu 14 hari kerja setelah barang diterima di gudang Pihak Pertama.',
+    48,
+    86,
+    { maxWidth: 495 },
+  );
+
+  doc.text(
+    'Ketentuan lain dalam Perjanjian Induk yang tidak diubah secara tegas dalam Addendum ini tetap berlaku dan mengikat kedua belah pihak.',
+    48,
+    136,
+    { maxWidth: 495 },
+  );
+
+  return doc.output('arraybuffer');
+}
+
+function buildPresetBlocks(presetId: Exclude<SamplePresetId, 'pdf-kontrak'>): {
   oldBlocks: DocxBuildBlock[];
   newBlocks: DocxBuildBlock[];
 } {
@@ -906,6 +1049,15 @@ export function generateSampleDocxPair(presetId: SamplePresetMeta['id']): {
   newBuffer: ArrayBuffer;
 } {
   const meta = SAMPLE_PRESETS.find((p) => p.id === presetId) ?? SAMPLE_PRESETS[0];
+
+  if (meta.id === 'pdf-kontrak') {
+    return {
+      meta,
+      oldBuffer: buildSamplePdfBuffer('v1'),
+      newBuffer: buildSamplePdfBuffer('v2'),
+    };
+  }
+
   const { oldBlocks, newBlocks } = buildPresetBlocks(meta.id);
 
   const oldU8 = buildDocxBuffer(oldBlocks, {

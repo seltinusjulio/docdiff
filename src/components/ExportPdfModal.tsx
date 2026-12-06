@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, FileDown, X } from 'lucide-react';
-import { exportComparisonToPdf, type PdfGenerationSummary } from '../engine/pdfExporter';
+import {
+  exportComparisonToPdf,
+  exportVisualPdfComparison,
+  type PdfGenerationSummary,
+} from '../engine/pdfExporter';
 import type { DiffResult, ParsedDocument, PdfExportOptions } from '../types/diff';
 import { isTauriDesktop, saveBinaryFile } from '../utils/desktopBridge';
 
@@ -14,7 +18,7 @@ interface ExportPdfModalProps {
 
 function cleanFileNameSegment(s: string): string {
   return s
-    .replace(/\.docx$/i, '')
+    .replace(/\.(docx|pdf)$/i, '')
     .replace(/[^a-zA-Z0-9-_]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 28);
@@ -43,8 +47,15 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
   diff,
   onClose,
 }) => {
+  const isPdfVsPdf = Boolean(
+    docA.format === 'pdf' && docB.format === 'pdf' && docA.rawPdfBytes && docB.rawPdfBytes,
+  );
+  const totalPdfPages = Math.max(docA.pageCount ?? 1, docB.pageCount ?? 1);
+
   const [scope, setScope] = useState<PdfExportOptions['scope']>('changes');
-  const [layout, setLayout] = useState<PdfExportOptions['layout']>('split');
+  const [layout, setLayout] = useState<PdfExportOptions['layout']>(
+    isPdfVsPdf ? 'visual' : 'split',
+  );
   const [includeSummary, setIncludeSummary] = useState(true);
   const [includeLineNumbers, setIncludeLineNumbers] = useState(true);
   const [fileName, setFileName] = useState(() => defaultPdfFileName(docA.fileName, docB.fileName));
@@ -61,7 +72,7 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
   }, [onClose]);
 
   const targetRowCount = scope === 'changes' ? diff.stats.totalChanges : diff.stats.totalRows;
-
+  const isVisualLayout = layout === 'visual';
   const isDesktop = isTauriDesktop();
 
   const handleExport = () => {
@@ -72,19 +83,18 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
     requestAnimationFrame(() => {
       void (async () => {
         try {
-          const result = exportComparisonToPdf(
-            docA,
-            docB,
-            diff,
-            {
-              scope,
-              layout,
-              includeSummary,
-              includeLineNumbers,
-              fileName,
-            },
-            false,
-          );
+          const exportOpts: PdfExportOptions = {
+            scope,
+            layout,
+            includeSummary,
+            includeLineNumbers,
+            fileName,
+          };
+          const result =
+            layout === 'visual'
+              ? await exportVisualPdfComparison(docA, docB, diff, exportOpts, false)
+              : exportComparisonToPdf(docA, docB, diff, exportOpts, false);
+
           const saveOutcome = await saveBinaryFile({
             bytes: result.bytes,
             fileName: result.fileName,
@@ -138,6 +148,72 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
 
         {/* Body */}
         <div className="space-y-5 px-6 py-5">
+          {/* Layout Selector */}
+          <div>
+            <span className="block text-xs font-semibold text-slate-900">Tata Letak Halaman</span>
+            <div className={`mt-2 grid gap-2 ${isPdfVsPdf ? 'grid-cols-3' : 'grid-cols-2'}`}>
+              {isPdfVsPdf && (
+                <button
+                  type="button"
+                  onClick={() => setLayout('visual')}
+                  aria-pressed={layout === 'visual'}
+                  className={`rounded-md border px-3 py-2.5 text-left transition-colors ${
+                    layout === 'visual'
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">Halaman PDF</div>
+                  <div
+                    className={`mt-0.5 text-[11px] ${
+                      layout === 'visual' ? 'text-slate-300' : 'text-slate-500'
+                    }`}
+                  >
+                    Visual · Landscape
+                  </div>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setLayout('split')}
+                aria-pressed={layout === 'split'}
+                className={`rounded-md border px-3 py-2.5 text-left transition-colors ${
+                  layout === 'split'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <div className="text-xs font-semibold">Berdampingan</div>
+                <div
+                  className={`mt-0.5 text-[11px] ${
+                    layout === 'split' ? 'text-slate-300' : 'text-slate-500'
+                  }`}
+                >
+                  2 Kolom · Landscape
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayout('unified')}
+                aria-pressed={layout === 'unified'}
+                className={`rounded-md border px-3 py-2.5 text-left transition-colors ${
+                  layout === 'unified'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <div className="text-xs font-semibold">Terpadu (Inline)</div>
+                <div
+                  className={`mt-0.5 text-[11px] ${
+                    layout === 'unified' ? 'text-slate-300' : 'text-slate-500'
+                  }`}
+                >
+                  1 Kolom · Portrait
+                </div>
+              </button>
+            </div>
+          </div>
+
           {/* Scope Selector */}
           <div>
             <span className="block text-xs font-semibold text-slate-900">Cakupan Isi</span>
@@ -158,7 +234,9 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
                     scope === 'changes' ? 'text-slate-300' : 'text-slate-500'
                   }`}
                 >
-                  {diff.stats.totalChanges.toLocaleString('id-ID')} bagian berubah
+                  {isVisualLayout
+                    ? 'Halaman yang berubah'
+                    : `${diff.stats.totalChanges.toLocaleString('id-ID')} bagian berubah`}
                 </div>
               </button>
               <button
@@ -171,58 +249,17 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <div className="text-xs font-semibold">Semua Paragraf</div>
+                <div className="text-xs font-semibold">
+                  {isVisualLayout ? 'Semua Halaman' : 'Semua Paragraf'}
+                </div>
                 <div
                   className={`mt-0.5 text-[11px] tabular-nums ${
                     scope === 'all' ? 'text-slate-300' : 'text-slate-500'
                   }`}
                 >
-                  {diff.stats.totalRows.toLocaleString('id-ID')} total bagian
-                </div>
-              </button>
-            </div>
-          </div>
-
-          {/* Layout Selector */}
-          <div>
-            <span className="block text-xs font-semibold text-slate-900">Tata Letak Halaman</span>
-            <div className="mt-2 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setLayout('split')}
-                aria-pressed={layout === 'split'}
-                className={`rounded-md border px-3.5 py-2.5 text-left transition-colors ${
-                  layout === 'split'
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <div className="text-xs font-semibold">Berdampingan</div>
-                <div
-                  className={`mt-0.5 text-[11px] ${
-                    layout === 'split' ? 'text-slate-300' : 'text-slate-500'
-                  }`}
-                >
-                  2 Kolom · A4 Landscape
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setLayout('unified')}
-                aria-pressed={layout === 'unified'}
-                className={`rounded-md border px-3.5 py-2.5 text-left transition-colors ${
-                  layout === 'unified'
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <div className="text-xs font-semibold">Terpadu (Inline)</div>
-                <div
-                  className={`mt-0.5 text-[11px] ${
-                    layout === 'unified' ? 'text-slate-300' : 'text-slate-500'
-                  }`}
-                >
-                  1 Kolom · A4 Portrait
+                  {isVisualLayout
+                    ? `${totalPdfPages.toLocaleString('id-ID')} total halaman PDF`
+                    : `${diff.stats.totalRows.toLocaleString('id-ID')} total bagian`}
                 </div>
               </button>
             </div>
@@ -239,15 +276,17 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
               />
               <span>Sertakan ringkasan statistik &amp; legenda penandaan</span>
             </label>
-            <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={includeLineNumbers}
-                onChange={(e) => setIncludeLineNumbers(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900"
-              />
-              <span>Sertakan nomor urutan paragraf asli dan revisi</span>
-            </label>
+            {!isVisualLayout && (
+              <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={includeLineNumbers}
+                  onChange={(e) => setIncludeLineNumbers(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900"
+                />
+                <span>Sertakan nomor urutan paragraf asli dan revisi</span>
+              </label>
+            )}
           </div>
 
           {/* Output Filename */}
@@ -280,7 +319,10 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
               <span>
                 {isDesktop ? 'PDF berhasil disimpan:' : 'PDF berhasil diunduh:'}{' '}
                 <strong>{summary.fileName}</strong> ({summary.pageCount} halaman ·{' '}
-                {summary.exportedRows.toLocaleString('id-ID')} bagian).
+                {isVisualLayout
+                  ? `${summary.exportedRows.toLocaleString('id-ID')} halaman PDF`
+                  : `${summary.exportedRows.toLocaleString('id-ID')} bagian`}
+                ).
               </span>
             </div>
           )}
@@ -289,7 +331,11 @@ const ExportPdfModalDialog: React.FC<Omit<ExportPdfModalProps, 'open'>> = ({
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3.5 rounded-b-lg">
           <span className="text-xs text-slate-500 tabular-nums">
-            {targetRowCount.toLocaleString('id-ID')} bagian akan diekspor
+            {isVisualLayout
+              ? scope === 'changes'
+                ? 'Halaman berubah akan dirender visual'
+                : `${totalPdfPages.toLocaleString('id-ID')} halaman PDF akan dirender`
+              : `${targetRowCount.toLocaleString('id-ID')} bagian akan diekspor`}
           </span>
           <div className="flex items-center gap-2">
             <button

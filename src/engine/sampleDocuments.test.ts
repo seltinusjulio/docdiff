@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { computeDocumentDiff } from './diffAlgorithm';
+import { parseDocumentAsync } from './diffService';
 import { buildDocxBuffer, parseDocxBuffer } from './docxParser';
 import { generateSampleDocxPair, SAMPLE_PRESETS } from './sampleDocuments';
 import type { DiffOptions } from '../types/diff';
@@ -60,16 +61,41 @@ test('buildDocxBuffer round-trips inline runs, table cell styles, tabs, and soft
   assert.equal(table.tableCellStyles?.[1]?.[1]?.align, 'right');
 });
 
-test('all SAMPLE_PRESETS generate valid DOCX archives and parse cleanly', () => {
-  assert.equal(SAMPLE_PRESETS.length, 6);
+test('all SAMPLE_PRESETS generate valid DOCX/PDF files and parse cleanly', async () => {
+  assert.equal(SAMPLE_PRESETS.length, 7);
   for (const preset of SAMPLE_PRESETS) {
     const { meta, oldBuffer, newBuffer } = generateSampleDocxPair(preset.id);
     assert.equal(meta.id, preset.id);
-    const docA = parseDocxBuffer(new Uint8Array(oldBuffer), meta.originalName);
-    const docB = parseDocxBuffer(new Uint8Array(newBuffer), meta.revisedName);
+    const [docA, docB] = await Promise.all([
+      parseDocumentAsync(oldBuffer, meta.originalName, oldBuffer.byteLength),
+      parseDocumentAsync(newBuffer, meta.revisedName, newBuffer.byteLength),
+    ]);
     assert.ok(docA.blocks.length > 0, `${preset.id} docA should have blocks`);
     assert.ok(docB.blocks.length > 0, `${preset.id} docB should have blocks`);
   }
+});
+
+test('pdf-kontrak preset parses 2-page PDFs with table, lists, headings, and produces rich diff', async () => {
+  const { meta, oldBuffer, newBuffer } = generateSampleDocxPair('pdf-kontrak');
+  const [docA, docB] = await Promise.all([
+    parseDocumentAsync(oldBuffer, meta.originalName, oldBuffer.byteLength),
+    parseDocumentAsync(newBuffer, meta.revisedName, newBuffer.byteLength),
+  ]);
+
+  assert.equal(docA.format, 'pdf');
+  assert.equal(docB.format, 'pdf');
+  assert.equal(docA.pageCount, 2);
+  assert.equal(docB.pageCount, 2);
+  assert.ok(docA.tableCount >= 1, 'PDF v1 should detect tabular block');
+  assert.ok(docB.tableCount >= 1, 'PDF v2 should detect tabular block');
+
+  const diff = computeDocumentDiff(docA.blocks, docB.blocks, STRICT_TEXT_OPTS);
+  assert.ok(diff.stats.totalChanges >= 4, 'PDF comparison should detect paragraph, list, and table changes');
+  assert.ok(diff.stats.addedCount >= 1, 'PDF v2 adds a new bullet item');
+  const tableDiffRow = diff.rows.find((r) => r.tableDiff);
+  assert.ok(tableDiffRow?.tableDiff, 'PDF tables should produce structured tableDiff');
+  assert.ok(tableDiffRow.tableDiff.stats.addedRows >= 1, 'PDF v2 table adds a row');
+  assert.ok(tableDiffRow.tableDiff.stats.modifiedCells >= 2, 'PDF v2 table edits cell values');
 });
 
 test('pks preset showcases text, table (row/cell/style/tab), partial inline runs, whitespace, and image diffs', () => {

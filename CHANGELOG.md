@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-06
+
+### Ditambahkan
+- Add PDF-to-PDF visual comparison support. (`35fe02d`)
+
 ## [0.7.0] - 2026-12-04
 
 ### Ditambahkan

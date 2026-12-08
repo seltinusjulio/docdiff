@@ -13,6 +13,14 @@ import type {
   WordSpan,
 } from '../types/diff';
 import { hasWhitespaceOrTabDiff } from '../utils/whitespaceDiff';
+import {
+  alignChangeHunk,
+  alignTableHunk,
+  findHistogramAnchors,
+  findMyersMiddleSnake,
+  refineRawOps,
+  type RawOp,
+} from './diffAlignment';
 
 /**
  * Deterministic 32-bit FNV-1a hash (mirrors Rust core) for O(1) paragraph comparison
@@ -432,12 +440,6 @@ function findPatienceAnchors(
   return lis;
 }
 
-interface RawOp {
-  type: 'equal' | 'delete' | 'insert';
-  oldIdx: number;
-  newIdx: number;
-}
-
 function myersDiffRange(
   oldKeys: string[],
   newKeys: string[],
@@ -563,11 +565,57 @@ function myersDiffRange(
       out.push(revOps[i]);
     }
   } else {
-    for (let i = aStart; i < aEnd; i++) {
-      out.push({ type: 'delete', oldIdx: i, newIdx: -1 });
-    }
-    for (let j = bStart; j < bEnd; j++) {
-      out.push({ type: 'insert', oldIdx: -1, newIdx: j });
+    const snake = findMyersMiddleSnake(
+      oldKeys,
+      newKeys,
+      oldHashes,
+      newHashes,
+      aStart,
+      aEnd,
+      bStart,
+      bEnd,
+    );
+    if (
+      snake !== null &&
+      snake.x + snake.y < n + m &&
+      n - snake.u + (m - snake.v) < n + m
+    ) {
+      if (snake.x > 0 || snake.y > 0) {
+        myersDiffRange(
+          oldKeys,
+          newKeys,
+          oldHashes,
+          newHashes,
+          aStart,
+          aStart + snake.x,
+          bStart,
+          bStart + snake.y,
+          out,
+        );
+      }
+      for (let d = 0; d < snake.u - snake.x; d++) {
+        out.push({ type: 'equal', oldIdx: aStart + snake.x + d, newIdx: bStart + snake.y + d });
+      }
+      if (snake.u < n || snake.v < m) {
+        myersDiffRange(
+          oldKeys,
+          newKeys,
+          oldHashes,
+          newHashes,
+          aStart + snake.u,
+          aEnd,
+          bStart + snake.v,
+          bEnd,
+          out,
+        );
+      }
+    } else {
+      for (let i = aStart; i < aEnd; i++) {
+        out.push({ type: 'delete', oldIdx: i, newIdx: -1 });
+      }
+      for (let j = bStart; j < bEnd; j++) {
+        out.push({ type: 'insert', oldIdx: -1, newIdx: j });
+      }
     }
   }
 
@@ -619,7 +667,7 @@ function patienceDiffRecursive(
       out.push({ type: 'delete', oldIdx: i, newIdx: -1 });
     }
   } else {
-    const anchors = findPatienceAnchors(
+    let anchors = findPatienceAnchors(
       oldKeys,
       newKeys,
       oldHashes,
@@ -629,6 +677,19 @@ function patienceDiffRecursive(
       bStart,
       bEnd,
     );
+
+    if (anchors.length === 0 && aEnd - aStart + (bEnd - bStart) > 12) {
+      anchors = findHistogramAnchors(
+        oldKeys,
+        newKeys,
+        oldHashes,
+        newHashes,
+        aStart,
+        aEnd,
+        bStart,
+        bEnd,
+      );
+    }
 
     if (anchors.length === 0) {
       myersDiffRange(oldKeys, newKeys, oldHashes, newHashes, aStart, aEnd, bStart, bEnd, out);
@@ -790,20 +851,6 @@ export function computeWordDiff(
   };
 }
 
-function quickWordSimilarity(a: string, b: string): number {
-  const wordsA = stripSoftHyphens(a).toLowerCase().split(/\s+/).filter(Boolean);
-  const wordsB = stripSoftHyphens(b).toLowerCase().split(/\s+/).filter(Boolean);
-  if (wordsA.length === 0 && wordsB.length === 0) return 1;
-  if (wordsA.length === 0 || wordsB.length === 0) return 0;
-
-  const setA = new Set(wordsA);
-  let overlap = 0;
-  for (const w of wordsB) {
-    if (setA.has(w)) overlap++;
-  }
-  return (2 * overlap) / (wordsA.length + wordsB.length);
-}
-
 function sanitizeBlockForOptions(block: DocBlock, options: DiffOptions): DocBlock {
   if (!options.ignoreSoftHyphen) return block;
   const nextText = stripSoftHyphens(block.text);
@@ -955,23 +1002,6 @@ function compareTableRowCells(
   return { cells, hasAnyChange, modifiedCells, styleChangedCells };
 }
 
-function shouldPairTableRows(
-  oldCells: string[],
-  newCells: string[],
-  delsLen: number,
-  insLen: number,
-  options: DiffOptions,
-): boolean {
-  if (delsLen === 1 && insLen === 1) return true;
-  const minCols = Math.min(oldCells.length, newCells.length);
-  for (let c = 0; c < minCols; c++) {
-    const a = normalizeText(oldCells[c], options);
-    const b = normalizeText(newCells[c], options);
-    if (a.length > 0 && a === b) return true;
-  }
-  return quickWordSimilarity(oldCells.join(' '), newCells.join(' ')) >= 0.2;
-}
-
 /**
  * Computes structured row-by-row, cell-by-cell, word-by-word, whitespace/tab, and cell-style
  * differences between two DOCX tables.
@@ -1003,7 +1033,7 @@ export function computeTableDiff(
   for (let i = 0; i < oldKeys.length; i++) oldHashes[i] = fnv1aHash(oldKeys[i]);
   for (let j = 0; j < newKeys.length; j++) newHashes[j] = fnv1aHash(newKeys[j]);
 
-  const rawOps: RawOp[] = [];
+  const initialRawOps: RawOp[] = [];
   patienceDiffRecursive(
     oldKeys,
     newKeys,
@@ -1013,8 +1043,9 @@ export function computeTableDiff(
     oldKeys.length,
     0,
     newKeys.length,
-    rawOps,
+    initialRawOps,
   );
+  const rawOps = refineRawOps(initialRawOps, oldKeys, newKeys, 2);
 
   const diffRows: TableDiffRow[] = [];
   let addedRows = 0;
@@ -1023,36 +1054,40 @@ export function computeTableDiff(
   let modifiedCells = 0;
   let styleChangedCells = 0;
 
+  const pushPairedTableRow = (oldIdx: number, newIdx: number) => {
+    const res = compareTableRowCells(
+      oldRows[oldIdx],
+      newRows[newIdx],
+      oldStyles[oldIdx] ?? [],
+      newStyles[newIdx] ?? [],
+      columnCount,
+      options,
+    );
+    if (res.hasAnyChange) {
+      modifiedRows++;
+      modifiedCells += res.modifiedCells;
+      styleChangedCells += res.styleChangedCells;
+      diffRows.push({
+        type: 'modify',
+        oldRowIndex: oldIdx,
+        newRowIndex: newIdx,
+        cells: res.cells,
+      });
+    } else {
+      diffRows.push({
+        type: 'equal',
+        oldRowIndex: oldIdx,
+        newRowIndex: newIdx,
+        cells: res.cells,
+      });
+    }
+  };
+
   let idx = 0;
   while (idx < rawOps.length) {
     const op = rawOps[idx];
     if (op.type === 'equal') {
-      const res = compareTableRowCells(
-        oldRows[op.oldIdx],
-        newRows[op.newIdx],
-        oldStyles[op.oldIdx] ?? [],
-        newStyles[op.newIdx] ?? [],
-        columnCount,
-        options,
-      );
-      if (res.hasAnyChange) {
-        modifiedRows++;
-        modifiedCells += res.modifiedCells;
-        styleChangedCells += res.styleChangedCells;
-        diffRows.push({
-          type: 'modify',
-          oldRowIndex: op.oldIdx,
-          newRowIndex: op.newIdx,
-          cells: res.cells,
-        });
-      } else {
-        diffRows.push({
-          type: 'equal',
-          oldRowIndex: op.oldIdx,
-          newRowIndex: op.newIdx,
-          cells: res.cells,
-        });
-      }
+      pushPairedTableRow(op.oldIdx, op.newIdx);
       idx++;
       continue;
     }
@@ -1065,54 +1100,33 @@ export function computeTableDiff(
       idx++;
     }
 
-    const pairCount = Math.min(dels.length, ins.length);
-    for (let k = 0; k < pairCount; k++) {
-      const oldIdx = dels[k];
-      const newIdx = ins[k];
-      if (shouldPairTableRows(oldRows[oldIdx], newRows[newIdx], dels.length, ins.length, options)) {
-        const res = compareTableRowCells(
-          oldRows[oldIdx],
-          newRows[newIdx],
-          oldStyles[oldIdx] ?? [],
-          newStyles[newIdx] ?? [],
-          columnCount,
-          options,
-        );
-        modifiedRows++;
-        modifiedCells += res.modifiedCells;
-        styleChangedCells += res.styleChangedCells;
-        diffRows.push({
-          type: 'modify',
-          oldRowIndex: oldIdx,
-          newRowIndex: newIdx,
-          cells: res.cells,
-        });
-      } else {
+    const alignedOps = alignTableHunk(dels, ins, oldRows, newRows, (cell) =>
+      normalizeText(cell, options),
+    );
+    for (const aligned of alignedOps) {
+      if (aligned.type === 'equal' || aligned.type === 'modify') {
+        pushPairedTableRow(aligned.oldIdx, aligned.newIdx);
+      } else if (aligned.type === 'delete') {
         removedRows++;
         diffRows.push(
-          buildDeletedTableRow(oldRows[oldIdx], oldStyles[oldIdx] ?? [], oldIdx, columnCount),
+          buildDeletedTableRow(
+            oldRows[aligned.oldIdx],
+            oldStyles[aligned.oldIdx] ?? [],
+            aligned.oldIdx,
+            columnCount,
+          ),
         );
+      } else {
         addedRows++;
         diffRows.push(
-          buildInsertedTableRow(newRows[newIdx], newStyles[newIdx] ?? [], newIdx, columnCount),
+          buildInsertedTableRow(
+            newRows[aligned.newIdx],
+            newStyles[aligned.newIdx] ?? [],
+            aligned.newIdx,
+            columnCount,
+          ),
         );
       }
-    }
-
-    for (let k = pairCount; k < dels.length; k++) {
-      const oldIdx = dels[k];
-      removedRows++;
-      diffRows.push(
-        buildDeletedTableRow(oldRows[oldIdx], oldStyles[oldIdx] ?? [], oldIdx, columnCount),
-      );
-    }
-
-    for (let k = pairCount; k < ins.length; k++) {
-      const newIdx = ins[k];
-      addedRows++;
-      diffRows.push(
-        buildInsertedTableRow(newRows[newIdx], newStyles[newIdx] ?? [], newIdx, columnCount),
-      );
     }
   }
 
@@ -1172,7 +1186,7 @@ export function computeDocumentDiff(
   for (let i = 0; i < oldKeys.length; i++) oldHashes[i] = fnv1aHash(oldKeys[i]);
   for (let j = 0; j < newKeys.length; j++) newHashes[j] = fnv1aHash(newKeys[j]);
 
-  const rawOps: RawOp[] = [];
+  const initialRawOps: RawOp[] = [];
   patienceDiffRecursive(
     oldKeys,
     newKeys,
@@ -1182,8 +1196,9 @@ export function computeDocumentDiff(
     oldKeys.length,
     0,
     newKeys.length,
-    rawOps,
+    initialRawOps,
   );
+  const rawOps = refineRawOps(initialRawOps, oldKeys, newKeys, 4);
 
   const rows: DiffRow[] = [];
   const changeRowIndices: number[] = [];
@@ -1195,48 +1210,52 @@ export function computeDocumentDiff(
   let styleOnlyCount = 0;
   let imageChangeCount = 0;
 
+  const pushEqualOrStyleRow = (oldIdx: number, newIdx: number) => {
+    const oldBlock = oldBlocks[oldIdx];
+    const newBlock = newBlocks[newIdx];
+    const styleChanges = isFullMode ? describeStyleAndMediaChanges(oldBlock, newBlock) : [];
+
+    if (styleChanges.length > 0) {
+      const changeIndex = changeRowIndices.length;
+      changeRowIndices.push(rows.length);
+      const tableDiff =
+        oldBlock.kind === 'table' && newBlock.kind === 'table'
+          ? computeTableDiff(oldBlock, newBlock, options)
+          : undefined;
+      rows.push({
+        id: rowId++,
+        type: 'modify',
+        oldBlock,
+        newBlock,
+        oldNumber: oldIdx + 1,
+        newNumber: newIdx + 1,
+        tableDiff,
+        styleChanges,
+        isStyleOnlyChange: true,
+        changeIndex,
+      });
+      modifiedCount++;
+      styleOnlyCount++;
+      if (oldBlock.kind === 'image' || newBlock.kind === 'image') imageChangeCount++;
+    } else {
+      rows.push({
+        id: rowId++,
+        type: 'equal',
+        oldBlock,
+        newBlock,
+        oldNumber: oldIdx + 1,
+        newNumber: newIdx + 1,
+        changeIndex: -1,
+      });
+      equalCount++;
+    }
+  };
+
   let idx = 0;
   while (idx < rawOps.length) {
     const op = rawOps[idx];
     if (op.type === 'equal') {
-      const oldBlock = oldBlocks[op.oldIdx];
-      const newBlock = newBlocks[op.newIdx];
-      const styleChanges = isFullMode ? describeStyleAndMediaChanges(oldBlock, newBlock) : [];
-
-      if (styleChanges.length > 0) {
-        const changeIndex = changeRowIndices.length;
-        changeRowIndices.push(rows.length);
-        const tableDiff =
-          oldBlock.kind === 'table' && newBlock.kind === 'table'
-            ? computeTableDiff(oldBlock, newBlock, options)
-            : undefined;
-        rows.push({
-          id: rowId++,
-          type: 'modify',
-          oldBlock,
-          newBlock,
-          oldNumber: op.oldIdx + 1,
-          newNumber: op.newIdx + 1,
-          tableDiff,
-          styleChanges,
-          isStyleOnlyChange: true,
-          changeIndex,
-        });
-        modifiedCount++;
-        styleOnlyCount++;
-        if (oldBlock.kind === 'image' || newBlock.kind === 'image') imageChangeCount++;
-      } else {
-        rows.push({
-          id: rowId++,
-          type: 'equal',
-          oldBlock,
-          newBlock,
-          oldNumber: op.oldIdx + 1,
-          newNumber: op.newIdx + 1,
-          changeIndex: -1,
-        });
-        equalCount++;
-      }
+      pushEqualOrStyleRow(op.oldIdx, op.newIdx);
       idx++;
       continue;
     }
@@ -1249,14 +1268,52 @@ export function computeDocumentDiff(
       idx++;
     }
 
-    const pairCount = Math.min(dels.length, ins.length);
-    for (let k = 0; k < pairCount; k++) {
-      const oldIdx = dels[k];
-      const newIdx = ins[k];
+    const alignedOps = alignChangeHunk(dels, ins, oldBlocks, newBlocks, oldKeys, newKeys);
+
+    for (const aligned of alignedOps) {
+      if (aligned.type === 'equal') {
+        pushEqualOrStyleRow(aligned.oldIdx, aligned.newIdx);
+        continue;
+      }
+
+      if (aligned.type === 'delete') {
+        const oldBlock = oldBlocks[aligned.oldIdx];
+        const changeIndex = changeRowIndices.length;
+        changeRowIndices.push(rows.length);
+        rows.push({
+          id: rowId++,
+          type: 'delete',
+          oldBlock,
+          oldNumber: aligned.oldIdx + 1,
+          changeIndex,
+        });
+        removedCount++;
+        if (oldBlock.kind === 'image') imageChangeCount++;
+        continue;
+      }
+
+      if (aligned.type === 'insert') {
+        const newBlock = newBlocks[aligned.newIdx];
+        const changeIndex = changeRowIndices.length;
+        changeRowIndices.push(rows.length);
+        rows.push({
+          id: rowId++,
+          type: 'insert',
+          newBlock,
+          newNumber: aligned.newIdx + 1,
+          changeIndex,
+        });
+        addedCount++;
+        if (newBlock.kind === 'image') imageChangeCount++;
+        continue;
+      }
+
+      // aligned.type === 'modify'
+      const oldIdx = aligned.oldIdx;
+      const newIdx = aligned.newIdx;
       const oldBlock = oldBlocks[oldIdx];
       const newBlock = newBlocks[newIdx];
 
-      // Pair two image blocks directly into a visual side-by-side image modification
       if (oldBlock.kind === 'image' && newBlock.kind === 'image') {
         const styleChanges = describeStyleAndMediaChanges(oldBlock, newBlock);
         const changeIndex = changeRowIndices.length;
@@ -1276,7 +1333,6 @@ export function computeDocumentDiff(
         continue;
       }
 
-      // Pair two table blocks directly into a structured row/cell/word table diff
       if (oldBlock.kind === 'table' && newBlock.kind === 'table') {
         const tableDiff = computeTableDiff(oldBlock, newBlock, options);
         const wordDiff = computeWordDiff(oldBlock.text, newBlock.text, options);
@@ -1301,87 +1357,24 @@ export function computeDocumentDiff(
         continue;
       }
 
-      const sim =
-        oldBlock.kind !== 'image' && newBlock.kind !== 'image'
-          ? quickWordSimilarity(oldBlock.text, newBlock.text)
-          : 0;
-
-      if (sim >= 0.25) {
-        const wordDiff = computeWordDiff(oldBlock.text, newBlock.text, options);
-        const styleChanges = isFullMode ? describeStyleAndMediaChanges(oldBlock, newBlock) : [];
-        const changeIndex = changeRowIndices.length;
-        changeRowIndices.push(rows.length);
-        rows.push({
-          id: rowId++,
-          type: 'modify',
-          oldBlock,
-          newBlock,
-          oldNumber: oldIdx + 1,
-          newNumber: newIdx + 1,
-          oldSpans: wordDiff.oldSpans,
-          newSpans: wordDiff.newSpans,
-          unifiedSpans: wordDiff.unifiedSpans,
-          styleChanges: styleChanges.length > 0 ? styleChanges : undefined,
-          changeIndex,
-        });
-        modifiedCount++;
-      } else {
-        const delChangeIdx = changeRowIndices.length;
-        changeRowIndices.push(rows.length);
-        rows.push({
-          id: rowId++,
-          type: 'delete',
-          oldBlock,
-          oldNumber: oldIdx + 1,
-          changeIndex: delChangeIdx,
-        });
-        removedCount++;
-        if (oldBlock.kind === 'image') imageChangeCount++;
-
-        const insChangeIdx = changeRowIndices.length;
-        changeRowIndices.push(rows.length);
-        rows.push({
-          id: rowId++,
-          type: 'insert',
-          newBlock,
-          newNumber: newIdx + 1,
-          changeIndex: insChangeIdx,
-        });
-        addedCount++;
-        if (newBlock.kind === 'image') imageChangeCount++;
-      }
-    }
-
-    for (let k = pairCount; k < dels.length; k++) {
-      const oldIdx = dels[k];
-      const oldBlock = oldBlocks[oldIdx];
+      const wordDiff = computeWordDiff(oldBlock.text, newBlock.text, options);
+      const styleChanges = isFullMode ? describeStyleAndMediaChanges(oldBlock, newBlock) : [];
       const changeIndex = changeRowIndices.length;
       changeRowIndices.push(rows.length);
       rows.push({
         id: rowId++,
-        type: 'delete',
+        type: 'modify',
         oldBlock,
-        oldNumber: oldIdx + 1,
-        changeIndex,
-      });
-      removedCount++;
-      if (oldBlock.kind === 'image') imageChangeCount++;
-    }
-
-    for (let k = pairCount; k < ins.length; k++) {
-      const newIdx = ins[k];
-      const newBlock = newBlocks[newIdx];
-      const changeIndex = changeRowIndices.length;
-      changeRowIndices.push(rows.length);
-      rows.push({
-        id: rowId++,
-        type: 'insert',
         newBlock,
+        oldNumber: oldIdx + 1,
         newNumber: newIdx + 1,
+        oldSpans: wordDiff.oldSpans,
+        newSpans: wordDiff.newSpans,
+        unifiedSpans: wordDiff.unifiedSpans,
+        styleChanges: styleChanges.length > 0 ? styleChanges : undefined,
         changeIndex,
       });
-      addedCount++;
-      if (newBlock.kind === 'image') imageChangeCount++;
+      modifiedCount++;
     }
   }
 

@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] - 2026-12-09
+
+### Ditambahkan
+- **navigation**: Improve page navigation and filtering utils. (`e690861`)
+
 ## [0.11.0] - 2026-12-09
 
 ### Ditambahkan

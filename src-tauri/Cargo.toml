@@ -1,6 +1,6 @@
 [package]
 name = "docdiff"
-version = "0.11.0"
+version = "0.12.0"
 description = "DocDiff — Perbandingan Dokumen DOCX Cepat & 100% Offline"
 authors = ["DocDiff"]
 edition = "2021"

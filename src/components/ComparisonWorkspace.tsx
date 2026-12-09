@@ -30,13 +30,13 @@ import type {
 import { resolveAnchorRowInList } from '../utils/scrollSync';
 import { findSearchMatches, stepSearchMatchIndex } from '../utils/searchHelpers';
 import { ChangeSidebar } from './ChangeSidebar';
+import { DocxPrintDiffViewport, type DocxPrintHandle } from './DocxPrintDiffViewport';
+import { PdfVisualDiffViewport } from './PdfVisualDiffViewport';
 import {
   VirtualizedDiffViewport,
   type ViewportScrollAnchor,
   type VirtualizedDiffHandle,
 } from './VirtualizedDiffViewport';
-
-import { PdfVisualDiffViewport } from './PdfVisualDiffViewport';
 
 interface ComparisonWorkspaceProps {
   docA: ParsedDocument;
@@ -77,7 +77,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
     docA.format === 'pdf' && docB.format === 'pdf' && docA.rawPdfBytes && docB.rawPdfBytes,
   );
   const [viewMode, setViewMode] = useState<ViewMode>(() => (isPdfVsPdf ? 'visual' : 'split'));
-  const effectiveViewMode: ViewMode = viewMode === 'visual' && !isPdfVsPdf ? 'split' : viewMode;
+  const effectiveViewMode: ViewMode = viewMode;
   const [syncScroll, setSyncScroll] = useState(true);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
   const [filter, setFilter] = useState<FilterType>('changes');
@@ -93,6 +93,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
   });
 
   const viewportRef = useRef<VirtualizedDiffHandle>(null);
+  const printViewportRef = useRef<DocxPrintHandle>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const pendingAnchorRef = useRef<
     (ViewportScrollAnchor & { targetFilter: FilterType; targetViewMode: ViewMode }) | null
@@ -243,8 +244,13 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
       const targetRow = diff.rows[rawRowIdx];
       if (!targetRow) return;
 
-      // Switch to structured text diff view when user clicks a specific change item in sidebar
+      // In DOCX Print Layout, jump directly to the target change on its physical print sheet
       if (effectiveViewMode === 'visual') {
+        if (!isPdfVsPdf) {
+          printViewportRef.current?.scrollToRow(targetRow.id);
+          return;
+        }
+        // For PDF vs PDF pixel view, switch to structured text diff view when clicking a text change item
         pendingAnchorRef.current = {
           rowId: targetRow.id,
           changeIndex: wrapped,
@@ -274,7 +280,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
         setSearchOnlyMatches(false);
       }
     },
-    [diff, visibleRows, trimmedQuery, effectiveViewMode, filter],
+    [diff, visibleRows, trimmedQuery, effectiveViewMode, filter, isPdfVsPdf],
   );
 
   // Keyboard shortcuts: Ctrl/Cmd+F focuses search bar; Alt+Down / Alt+Up steps changes
@@ -369,20 +375,18 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
               aria-label="Mode tampilan perbandingan"
               className="inline-flex h-8 items-center rounded-md bg-slate-100 p-0.5 shrink-0"
             >
-              {isPdfVsPdf && (
-                <button
-                  type="button"
-                  onClick={() => handleViewModeChange('visual')}
-                  aria-pressed={effectiveViewMode === 'visual'}
-                  className={`inline-flex h-7 items-center rounded-sm px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    effectiveViewMode === 'visual'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Halaman PDF
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => handleViewModeChange('visual')}
+                aria-pressed={effectiveViewMode === 'visual'}
+                className={`inline-flex h-7 items-center rounded-sm px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  effectiveViewMode === 'visual'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {isPdfVsPdf ? 'Halaman PDF' : 'Tampilan Cetak'}
+              </button>
               <button
                 type="button"
                 onClick={() => handleViewModeChange('split')}
@@ -415,9 +419,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
                 <div
                   role="group"
                   aria-label="Filter jenis perubahan"
-                  className={`hidden ${
-                    isPdfVsPdf ? '@min-[960px]:inline-flex' : '@min-[880px]:inline-flex'
-                  } h-8 items-center rounded-md bg-slate-100 p-0.5 shrink-0`}
+                  className="hidden @min-[980px]:inline-flex h-8 items-center rounded-md bg-slate-100 p-0.5 shrink-0"
                 >
                   {FILTER_OPTIONS.map((opt) => (
                     <button
@@ -436,11 +438,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
                   ))}
                 </div>
 
-                <div
-                  className={`relative inline-flex ${
-                    isPdfVsPdf ? '@min-[960px]:hidden' : '@min-[880px]:hidden'
-                  } h-8 items-center shrink-0`}
-                >
+                <div className="relative inline-flex @min-[980px]:hidden h-8 items-center shrink-0">
                   <Filter
                     className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-slate-500"
                     aria-hidden="true"
@@ -595,8 +593,8 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
               </span>
             </button>
 
-            {/* Change Stepper */}
-            {effectiveViewMode !== 'visual' && (
+            {/* Change Stepper (visible in text views AND DOCX Print Layout) */}
+            {(effectiveViewMode !== 'visual' || !isPdfVsPdf) && (
               <div className="inline-flex h-8 shrink-0 items-center rounded-md border border-slate-200 bg-white">
                 <button
                   type="button"
@@ -734,13 +732,23 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
           </div>
         )}
 
-        {/* Active Viewport: Full-Page Rendered PDF Visual Diff OR Structured Virtualized Diff */}
-        {effectiveViewMode === 'visual' && docA.rawPdfBytes && docB.rawPdfBytes ? (
+        {/* Active Viewport: Rendered PDF Visual Diff, Word Print Layout (DOCX), OR Virtualized Diff */}
+        {effectiveViewMode === 'visual' && isPdfVsPdf && docA.rawPdfBytes && docB.rawPdfBytes ? (
           <PdfVisualDiffViewport
             pdfBytesA={docA.rawPdfBytes}
             pdfBytesB={docB.rawPdfBytes}
             docAName={docA.fileName}
             docBName={docB.fileName}
+          />
+        ) : effectiveViewMode === 'visual' ? (
+          <DocxPrintDiffViewport
+            ref={printViewportRef}
+            docA={docA}
+            docB={docB}
+            diff={diff}
+            compareMode={options.mode}
+            activeRowId={activeRowId}
+            onSelectRow={handleRowSelect}
           />
         ) : (
           <VirtualizedDiffViewport

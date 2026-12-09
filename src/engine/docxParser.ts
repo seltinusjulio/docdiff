@@ -9,6 +9,17 @@ import type {
   EmbeddedFont,
   ParsedDocument,
 } from '../types/diff';
+import {
+  detectParagraphBreaks,
+  DocxNumberingTracker,
+  EMPTY_STYLES_PRINT_LAYOUT,
+  extractDocumentPageLayout,
+  extractImageExtentPt,
+  extractParagraphPrintLayout,
+  extractTablePrintLayout,
+  parseStylesPrintLayoutContext,
+  type StylesPrintLayoutContext,
+} from './docxPrintMeta';
 
 /**
  * Decodes XML character references (&amp;, &lt;, &gt;, &quot;, &apos;, numeric entities).
@@ -733,6 +744,7 @@ function extractParagraphImage(
   const fileName = archivePath.split('/').pop() ?? archivePath;
   const mimeType = inferImageMime(fileName);
   const bytes = lookupArchiveEntry(archive, archivePath);
+  const extent = extractImageExtentPt(pXml);
 
   if (!bytes) {
     return {
@@ -741,6 +753,7 @@ function extractParagraphImage(
       byteLength: 0,
       hash: rId,
       altText,
+      ...extent,
     };
   }
 
@@ -761,6 +774,7 @@ function extractParagraphImage(
     hash,
     altText,
     dataUrl: canInline ? `data:${mimeType};base64,${bytesToBase64(bytes)}` : undefined,
+    ...extent,
   };
 }
 
@@ -849,6 +863,8 @@ export function extractBlocksFromDocumentXml(
   rels: Map<string, string> = new Map(),
   archive?: Record<string, Uint8Array>,
   fontContext: DocFontContext = EMPTY_FONT_CONTEXT,
+  stylesLayout: StylesPrintLayoutContext = EMPTY_STYLES_PRINT_LAYOUT,
+  numberingTracker: DocxNumberingTracker = new DocxNumberingTracker(),
 ): DocBlock[] {
   const bodyMatch = /<w:body\b[^>]*>([\s\S]*)<\/w:body>/.exec(xml);
   const body = bodyMatch ? bodyMatch[1] : xml;
@@ -857,6 +873,9 @@ export function extractBlocksFromDocumentXml(
   let blockId = 0;
   let pos = 0;
   const len = body.length;
+  let pendingBreakBefore = false;
+  let pendingRenderedBreak = false;
+  let pendingSpacerPt = 0;
 
   while (pos < len) {
     const nextP = body.indexOf('<w:p', pos);
@@ -906,13 +925,28 @@ export function extractBlocksFromDocumentXml(
         const flatText = tableRows.map((r) => r.join(' | ')).join('\n');
         if (flatText.trim().length > 0) {
           const hasAnyCellStyle = tableCellStyles.some((row) => row.some(Boolean));
+          const tableLayout = extractTablePrintLayout(tblXml);
+          const tblRenderedBreak = /<w:lastRenderedPageBreak\b/i.test(tblXml);
+          const tblPrintLayout =
+            pendingBreakBefore || pendingRenderedBreak || tblRenderedBreak || pendingSpacerPt > 0
+              ? {
+                  ...(pendingBreakBefore ? { pageBreakBefore: true } : {}),
+                  ...(pendingRenderedBreak || tblRenderedBreak ? { lastRenderedPageBreak: true } : {}),
+                  ...(pendingSpacerPt > 0 ? { spaceBeforePt: Math.min(pendingSpacerPt, 72) } : {}),
+                }
+              : undefined;
           blocks.push({
             id: blockId++,
             kind: 'table',
             text: flatText,
             tableRows,
             ...(hasAnyCellStyle ? { tableCellStyles } : {}),
+            ...(tblPrintLayout ? { printLayout: tblPrintLayout } : {}),
+            ...(tableLayout ? { tableLayout } : {}),
           });
+          pendingBreakBefore = false;
+          pendingRenderedBreak = false;
+          pendingSpacerPt = 0;
         }
       }
       pos = endPos;
@@ -931,14 +965,34 @@ export function extractBlocksFromDocumentXml(
       const { style, runs } = extractParagraphStyleAndRuns(pXml, fontContext);
 
       if (image && !text) {
+        const printLayout = extractParagraphPrintLayout(
+          pXml,
+          stylesLayout,
+          numberingTracker,
+          pendingBreakBefore,
+          pendingRenderedBreak,
+          Math.min(pendingSpacerPt, 72),
+        );
         blocks.push({
           id: blockId++,
           kind: 'image',
           text: image.altText ? `[Gambar: ${image.altText}]` : `[Gambar: ${image.fileName}]`,
           image,
           style,
+          ...(printLayout ? { printLayout } : {}),
         });
+        pendingBreakBefore = false;
+        pendingRenderedBreak = false;
+        pendingSpacerPt = 0;
       } else if (text.length > 0) {
+        const printLayout = extractParagraphPrintLayout(
+          pXml,
+          stylesLayout,
+          numberingTracker,
+          pendingBreakBefore,
+          pendingRenderedBreak,
+          Math.min(pendingSpacerPt, 72),
+        );
         blocks.push({
           id: blockId++,
           kind: detectParagraphKind(pXml, fontContext),
@@ -946,7 +1000,20 @@ export function extractBlocksFromDocumentXml(
           style,
           ...(runs ? { runs } : {}),
           image,
+          ...(printLayout ? { printLayout } : {}),
         });
+        pendingBreakBefore = false;
+        pendingRenderedBreak = false;
+        pendingSpacerPt = 0;
+      } else {
+        // Empty spacer paragraph: preserve explicit/rendered page breaks and vertical spacing
+        // onto the next visible block without polluting diff block counts.
+        const brks = detectParagraphBreaks(pXml);
+        if (brks.explicitBreak) pendingBreakBefore = true;
+        if (brks.renderedBreak) pendingRenderedBreak = true;
+        if (!brks.explicitBreak && blocks.length > 0) {
+          pendingSpacerPt = Math.min(72, pendingSpacerPt + 12);
+        }
       }
       pos = closeP + 6;
     }
@@ -1154,9 +1221,11 @@ export function parseDocxBuffer(
           lower === 'word/document.xml' ||
           lower === 'word/_rels/document.xml.rels' ||
           lower === 'word/styles.xml' ||
+          lower === 'word/numbering.xml' ||
           lower === 'word/fonttable.xml' ||
           lower === 'word/_rels/fonttable.xml.rels' ||
           lower === 'docprops/core.xml' ||
+          (/^word\/(?:header|footer)\d*\.xml$/.test(lower)) ||
           (lower.startsWith('word/theme/') && lower.endsWith('.xml'))
         ) {
           return file.originalSize <= MAX_XML_ENTRY_BYTES;
@@ -1194,6 +1263,13 @@ export function parseDocxBuffer(
   const themeXml = themeBytes ? strFromU8(themeBytes) : undefined;
   const fontContext =
     stylesXml || themeXml ? parseStylesFontContext(stylesXml, themeXml) : EMPTY_FONT_CONTEXT;
+  const stylesLayout = stylesXml
+    ? parseStylesPrintLayoutContext(stylesXml)
+    : EMPTY_STYLES_PRINT_LAYOUT;
+
+  const numberingBytes = lookupArchiveEntry(archive, 'word/numbering.xml');
+  const numberingXml = numberingBytes ? strFromU8(numberingBytes) : undefined;
+  const numberingTracker = new DocxNumberingTracker(numberingXml);
 
   const fontTableBytes = lookupArchiveEntry(archive, 'word/fontTable.xml');
   const fontTableXml = fontTableBytes ? strFromU8(fontTableBytes) : '';
@@ -1207,7 +1283,15 @@ export function parseDocxBuffer(
       : [];
 
   const docXml = strFromU8(docXmlBytes);
-  const blocks = extractBlocksFromDocumentXml(docXml, rels, archive, fontContext);
+  const blocks = extractBlocksFromDocumentXml(
+    docXml,
+    rels,
+    archive,
+    fontContext,
+    stylesLayout,
+    numberingTracker,
+  );
+  const pageLayout = extractDocumentPageLayout(docXml, rels, archive);
 
   let metadata: DocMetadata = {};
   const coreXmlBytes = lookupArchiveEntry(archive, 'docProps/core.xml');
@@ -1239,6 +1323,7 @@ export function parseDocxBuffer(
     imageCount,
     parseTimeMs: Math.max(1, Math.round((endTime - startTime) * 10) / 10),
     metadata,
+    pageLayout,
     ...(embeddedFonts.length > 0 ? { embeddedFonts } : {}),
   };
 }
@@ -1383,6 +1468,10 @@ export function buildDocxBuffer(
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
   <w:body>
     ${bodyParts.join('\n    ')}
+    <w:sectPr>
+      <w:pgSz w:w="11906" w:h="16838"/>
+      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/>
+    </w:sectPr>
   </w:body>
 </w:document>`;
 

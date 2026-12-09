@@ -29,11 +29,79 @@ export interface DocImage {
   hash: string;
   altText?: string;
   dataUrl?: string;
+  /** Exact print width in typographic points (1 pt = 1/72 in) from <wp:extent cx> */
+  widthPt?: number;
+  /** Exact print height in typographic points (1 pt = 1/72 in) from <wp:extent cy> */
+  heightPt?: number;
 }
 
 export interface DocRun {
   text: string;
   style?: BlockStyle;
+}
+
+export interface BlockPrintLayout {
+  spaceBeforePt?: number;
+  spaceAfterPt?: number;
+  /** Proportional line height multiple (e.g. 1.15, 1.5) from <w:spacing w:line> */
+  lineHeightMultiple?: number;
+  /** Exact/atLeast line height in pt when lineRule is exact/atLeast */
+  lineHeightPt?: number;
+  indentLeftPt?: number;
+  indentRightPt?: number;
+  /** Positive for first-line indent, negative for hanging indent */
+  firstLineIndentPt?: number;
+  /** Explicit Word page break (<w:pageBreakBefore/> or <w:br w:type="page"/>) */
+  pageBreakBefore?: boolean;
+  /** Soft page break saved by Microsoft Word (<w:lastRenderedPageBreak/>) */
+  lastRenderedPageBreak?: boolean;
+  /** Prevents orphaned headings at page bottom (<w:keepNext/>) */
+  keepWithNext?: boolean;
+  /** Paragraph background shading color (#RRGGBB) from <w:shd w:fill> */
+  shadingColor?: string;
+  /** Paragraph bottom border color (#RRGGBB) from <w:pBdr><w:bottom> */
+  borderBottomColor?: string;
+  /** Rendered Word list marker (e.g. "•", "1.", "a.") resolved from numbering.xml */
+  listMarker?: string;
+  /** Zero-based list nesting level from <w:ilvl> */
+  listLevel?: number;
+}
+
+export interface TablePrintLayout {
+  /** Column widths in points from <w:tblGrid><w:gridCol> */
+  colWidthsPt?: number[];
+  /** Whether the table renders visible grid borders */
+  hasBorders?: boolean;
+  /** Primary table border color (#RRGGBB) */
+  borderColor?: string;
+  /** Per-cell background shading (#RRGGBB) from <w:tcPr><w:shd> */
+  cellShading?: Array<Array<string | undefined>>;
+  /** Per-cell horizontal column span from <w:gridSpan> */
+  cellColSpans?: Array<Array<number>>;
+}
+
+export interface DocPageHeaderFooter {
+  lines: string[];
+  align?: 'left' | 'center' | 'right';
+  hasPageNumber?: boolean;
+}
+
+export interface DocPageLayout {
+  /** Physical page width in points (A4 = 595.3pt, Letter = 612pt) */
+  widthPt: number;
+  /** Physical page height in points (A4 = 841.9pt, Letter = 792pt) */
+  heightPt: number;
+  orientation: 'portrait' | 'landscape';
+  marginTopPt: number;
+  marginRightPt: number;
+  marginBottomPt: number;
+  marginLeftPt: number;
+  headerDistancePt: number;
+  footerDistancePt: number;
+  columns?: number;
+  columnGapPt?: number;
+  header?: DocPageHeaderFooter;
+  footer?: DocPageHeaderFooter;
 }
 
 export interface DocBlock {
@@ -50,6 +118,10 @@ export interface DocBlock {
   runs?: DocRun[];
   /** Extracted embedded image metadata and optional inline preview */
   image?: DocImage;
+  /** Authentic OOXML print-layout geometry (spacing, indents, breaks, markers) */
+  printLayout?: BlockPrintLayout;
+  /** Authentic OOXML table print geometry (column widths, borders, cell shading) */
+  tableLayout?: TablePrintLayout;
 }
 
 export interface DocMetadata {
@@ -83,6 +155,8 @@ export interface ParsedDocument {
   parseTimeMs: number;
   metadata: DocMetadata;
   embeddedFonts?: EmbeddedFont[];
+  /** Authentic OOXML page setup (size, margins, columns, header/footer) for Word Print Layout */
+  pageLayout?: DocPageLayout;
   /** Preserved raw PDF binary for full page-by-page visual canvas comparison */
   rawPdfBytes?: Uint8Array;
 }

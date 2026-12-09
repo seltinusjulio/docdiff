@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-09
+
+### Ditambahkan
+- **docx**: Add print layout and pagination engine for accurate previews. (`d9e31b6`)
+
 ## [0.9.0] - 2026-12-09
 
 ### Ditambahkan

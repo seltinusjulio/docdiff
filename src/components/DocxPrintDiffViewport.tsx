@@ -3,9 +3,11 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useTransition,
 } from 'react';
 import {
   CheckCircle2,
@@ -35,10 +37,12 @@ import {
   paginateDocxForPrint,
   resolveBlockFontSizePt,
   resolveBlockSpacingPt,
+  type DocxPrintPlan,
   type PrintPage,
   type PrintPagePair,
   type UnifiedPrintPage,
 } from '../utils/docxPrintPagination';
+import { DEFAULT_DOC_PAGE_LAYOUT } from '../engine/docxPrintMeta';
 import { buildDocumentFontStack } from '../utils/fontStyle';
 
 export interface DocxPrintHandle {
@@ -467,7 +471,11 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
       const imgStyle: React.CSSProperties = {
         width: block.image.widthPt ? `${block.image.widthPt}pt` : undefined,
         maxWidth: '100%',
-        height: 'auto',
+        height: block.image.widthPt && block.image.heightPt ? 'auto' : undefined,
+        aspectRatio:
+          block.image.widthPt && block.image.heightPt
+            ? `${block.image.widthPt} / ${block.image.heightPt}`
+            : undefined,
         maxHeight: block.image.heightPt ? `${block.image.heightPt}pt` : '260pt',
       };
 
@@ -489,7 +497,7 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
                 src={block.image.dataUrl}
                 alt={block.image.altText ?? block.image.fileName}
                 style={imgStyle}
-                className="mx-auto block object-contain"
+                className="mx-auto block bg-slate-100/60 object-contain"
                 draggable={false}
               />
             ) : (
@@ -774,15 +782,17 @@ const LazyPrintPageCard: React.FC<LazyPrintPageCardProps> = React.memo(
           const visible = entries.some((e) => e.isIntersecting);
           setInViewport(visible);
         },
-        { rootMargin: '650px 0px' },
+        { rootMargin: '950px 0px' },
       );
       observer.observe(node);
       return () => observer.disconnect();
     }, [eager]);
 
     const shouldRenderContent = eager || inViewport;
-    const estPaperH = Math.round(Math.max(layoutA.heightPt, layoutB.heightPt) * PT_TO_PX * scale);
-    const estPaperW = Math.round(layoutB.widthPt * PT_TO_PX * scale);
+    const sheetWidthA = Math.round(layoutA.widthPt * PT_TO_PX * scale);
+    const sheetHeightA = Math.round(layoutA.heightPt * PT_TO_PX * scale);
+    const sheetWidthB = Math.round(layoutB.widthPt * PT_TO_PX * scale);
+    const sheetHeightB = Math.round(layoutB.heightPt * PT_TO_PX * scale);
 
     const statusBadge = hasChanges
       ? {
@@ -790,6 +800,30 @@ const LazyPrintPageCard: React.FC<LazyPrintPageCardProps> = React.memo(
           tone: 'text-amber-700',
         }
       : { text: 'Identik secara cetak', tone: 'text-emerald-700' };
+
+    const renderPaperSkeleton = (widthPx: number, heightPx: number, label: string) => (
+      <div
+        className="relative flex shrink-0 flex-col justify-between overflow-hidden rounded-[2px] bg-white p-7 shadow-[0_2px_10px_rgba(15,23,42,0.08),0_0_0_1px_rgba(15,23,42,0.06)]"
+        style={{ width: `${widthPx}px`, height: `${heightPx}px` }}
+        aria-label={label}
+      >
+        <div className="space-y-3 opacity-60">
+          <div className="h-3 w-2/5 rounded bg-slate-200/80" />
+          <div className="h-2.5 w-full rounded bg-slate-100" />
+          <div className="h-2.5 w-11/12 rounded bg-slate-100" />
+          <div className="h-2.5 w-4/5 rounded bg-slate-100" />
+          <div className="mt-5 h-2.5 w-full rounded bg-slate-100" />
+          <div className="h-2.5 w-5/6 rounded bg-slate-100" />
+        </div>
+        <div className="flex items-center justify-center gap-2 text-[11px] text-slate-400">
+          <span>Halaman cetak {pageNumber} — siap dirender saat digulir</span>
+        </div>
+        <div className="space-y-2.5 opacity-45">
+          <div className="h-2.5 w-full rounded bg-slate-100" />
+          <div className="h-2.5 w-3/4 rounded bg-slate-100" />
+        </div>
+      </div>
+    );
 
     const renderSideSheet = (
       side: 'A' | 'B',
@@ -869,16 +903,46 @@ const LazyPrintPageCard: React.FC<LazyPrintPageCardProps> = React.memo(
         </div>
 
         {!shouldRenderContent ? (
-          <div
-            className="mx-auto flex items-center justify-center rounded-[2px] border border-slate-200 bg-white/80 text-xs text-slate-400"
-            style={{
-              width: layoutMode === 'side-by-side' ? '100%' : `${estPaperW}px`,
-              maxWidth: '100%',
-              height: `${Math.max(260, estPaperH)}px`,
-            }}
-          >
-            Halaman cetak {pageNumber} — gulir ke area ini untuk merender
-          </div>
+          layoutMode === 'side-by-side' ? (
+            <div className="flex flex-col items-center justify-center gap-4 overflow-x-auto @min-[640px]:flex-row @min-[640px]:items-start">
+              <div className="flex flex-col items-center">
+                <div
+                  className="mb-1.5 flex items-center justify-between px-0.5 text-[11px] text-slate-500"
+                  style={{ width: `${sheetWidthA}px`, maxWidth: '100%' }}
+                >
+                  <span className="truncate font-medium text-slate-700">Asli (A)</span>
+                  <span className="font-mono tabular-nums">Hal. {pageNumber}</span>
+                </div>
+                {renderPaperSkeleton(
+                  sheetWidthA,
+                  sheetHeightA,
+                  `Placeholder halaman cetak ${pageNumber} Dokumen Asli`,
+                )}
+              </div>
+              <div className="flex flex-col items-center">
+                <div
+                  className="mb-1.5 flex items-center justify-between px-0.5 text-[11px] text-slate-500"
+                  style={{ width: `${sheetWidthB}px`, maxWidth: '100%' }}
+                >
+                  <span className="truncate font-medium text-slate-700">Revisi (B)</span>
+                  <span className="font-mono tabular-nums">Hal. {pageNumber}</span>
+                </div>
+                {renderPaperSkeleton(
+                  sheetWidthB,
+                  sheetHeightB,
+                  `Placeholder halaman cetak ${pageNumber} Dokumen Revisi`,
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center">
+              {renderPaperSkeleton(
+                sheetWidthB,
+                sheetHeightB,
+                `Placeholder halaman cetak redline ${pageNumber}`,
+              )}
+            </div>
+          )
         ) : layoutMode === 'side-by-side' && pair ? (
           <div className="flex flex-col items-center justify-center gap-4 overflow-x-auto @min-[640px]:flex-row @min-[640px]:items-start">
             {renderSideSheet('A', pair.pageA, layoutA, docAName)}
@@ -930,7 +994,9 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
     const [showHighlights, setShowHighlights] = useState(true);
     const [zoomMode, setZoomMode] = useState<'fit' | 'fixed'>('fit');
     const [fixedZoomIdx, setFixedZoomIdx] = useState(2); // 85%
-    const [containerWidth, setContainerWidth] = useState(1120);
+    // Null until measured synchronously in useLayoutEffect so sheets never flash at a wrong initial scale
+    const [containerWidth, setContainerWidth] = useState<number | null>(null);
+    const [isTransitionPending, startTransition] = useTransition();
     const [expandedGapState, setExpandedGapState] = useState<{
       docKey: string;
       ids: Set<string>;
@@ -947,12 +1013,56 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
     const docKey = `${docA.fileName}:${docA.fileSize}:${docB.fileName}:${docB.fileSize}:${diff.stats.totalChanges}`;
     const forcedPage = forcedPageState.docKey === docKey ? forcedPageState.page : null;
 
-    const plan = useMemo(() => paginateDocxForPrint(docA, docB, diff), [docA, docB, diff]);
+    // Defer pagination one animation frame on document change so a calm paper-sheet loading
+    // placeholder paints immediately instead of freezing the click on 150+ page documents.
+    const [preparedPlanState, setPreparedPlanState] = useState<{
+      docKey: string;
+      plan: DocxPrintPlan;
+    } | null>(null);
 
-    const activeTotalPages =
-      layoutMode === 'side-by-side' ? plan.totalPages : plan.unifiedTotalPages;
-    const activeChangedPages =
-      layoutMode === 'side-by-side' ? plan.changedPageNumbers : plan.unifiedChangedPageNumbers;
+    useEffect(() => {
+      let cancelled = false;
+      const schedule =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame
+          : (cb: () => void) => window.setTimeout(cb, 0);
+      const cancel =
+        typeof cancelAnimationFrame === 'function'
+          ? cancelAnimationFrame
+          : (id: number) => window.clearTimeout(id);
+
+      const handle = schedule(() => {
+        if (cancelled) return;
+        const computed = paginateDocxForPrint(docA, docB, diff);
+        if (!cancelled) {
+          setPreparedPlanState({ docKey, plan: computed });
+        }
+      });
+
+      return () => {
+        cancelled = true;
+        cancel(handle);
+      };
+    }, [docA, docB, diff, docKey]);
+
+    const plan = preparedPlanState?.docKey === docKey ? preparedPlanState.plan : null;
+    const previewLayoutA = plan?.layoutA ?? docA.pageLayout ?? DEFAULT_DOC_PAGE_LAYOUT;
+    const previewLayoutB = plan?.layoutB ?? docB.pageLayout ?? DEFAULT_DOC_PAGE_LAYOUT;
+
+    const activeTotalPages = plan
+      ? layoutMode === 'side-by-side'
+        ? plan.totalPages
+        : plan.unifiedTotalPages
+      : 0;
+    const activeChangedPages = useMemo(
+      () =>
+        plan
+          ? layoutMode === 'side-by-side'
+            ? plan.changedPageNumbers
+            : plan.unifiedChangedPageNumbers
+          : [],
+      [plan, layoutMode],
+    );
     const activeChangedCount = activeChangedPages.length;
 
     const expandedGapIds = useMemo(
@@ -965,28 +1075,46 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
       [activeTotalPages, activeChangedPages, scope, expandedGapIds],
     );
 
-    // Measure scroll container width for crisp Auto-Fit scaling
-    useEffect(() => {
+    // Measure scroll container width synchronously before first paint + debounce resize jitter
+    useLayoutEffect(() => {
       const node = scrollRef.current;
-      if (!node || typeof ResizeObserver === 'undefined') return;
-      const update = () => {
-        const w = node.clientWidth;
-        if (w > 100) setContainerWidth(w);
-      };
-      update();
-      const observer = new ResizeObserver(update);
+      if (!node) return;
+      const initialW = node.clientWidth;
+      if (initialW > 100) {
+        setContainerWidth(initialW);
+      }
+      if (typeof ResizeObserver === 'undefined') return;
+
+      let rafId: number | null = null;
+      const observer = new ResizeObserver(() => {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          const nextW = node.clientWidth;
+          if (nextW <= 100) return;
+          setContainerWidth((prev) => {
+            // Ignore tiny <= 5px fluctuations (e.g. scrollbar show/hide) to prevent scale jitter
+            if (prev !== null && Math.abs(prev - nextW) <= 5) return prev;
+            return nextW;
+          });
+        });
+      });
       observer.observe(node);
-      return () => observer.disconnect();
+      return () => {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        observer.disconnect();
+      };
     }, []);
 
     const effectiveScale = useMemo(() => {
       if (zoomMode === 'fixed') {
         return ZOOM_PRESETS[fixedZoomIdx];
       }
-      const paperPxA = plan.layoutA.widthPt * PT_TO_PX;
-      const paperPxB = plan.layoutB.widthPt * PT_TO_PX;
+      const measuredW = containerWidth ?? 1120;
+      const paperPxA = previewLayoutA.widthPt * PT_TO_PX;
+      const paperPxB = previewLayoutB.widthPt * PT_TO_PX;
       // Account for scroll padding (px-6), section card padding/borders (p-4 + border), and sheet gap
-      const boundedDeskW = Math.min(containerWidth, 1440);
+      const boundedDeskW = Math.min(measuredW, 1440);
       if (layoutMode === 'side-by-side') {
         const usableW = Math.max(320, boundedDeskW - 132);
         const needed = paperPxA + paperPxB + 20;
@@ -994,7 +1122,16 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
       }
       const usableW = Math.max(320, boundedDeskW - 96);
       return Math.min(1.05, Math.max(0.55, usableW / paperPxB));
-    }, [zoomMode, fixedZoomIdx, containerWidth, layoutMode, plan.layoutA.widthPt, plan.layoutB.widthPt]);
+    }, [
+      zoomMode,
+      fixedZoomIdx,
+      containerWidth,
+      layoutMode,
+      previewLayoutA.widthPt,
+      previewLayoutB.widthPt,
+    ]);
+
+    const isDeskReady = Boolean(plan && containerWidth !== null);
 
     const currentPage =
       pageCursor.docKey === docKey
@@ -1049,6 +1186,7 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
       ref,
       () => ({
         scrollToRow(rowId: number) {
+          if (!plan) return;
           const targetPage =
             layoutMode === 'side-by-side'
               ? plan.rowIdToPageNumber.get(rowId)
@@ -1113,12 +1251,28 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
     );
 
     const paperSizeLabel = useMemo(() => {
-      const { widthPt, heightPt, orientation } = plan.layoutB;
+      const { widthPt, heightPt, orientation } = previewLayoutB;
       const isA4 = Math.abs(Math.min(widthPt, heightPt) - 595.3) < 6;
       const isLetter = Math.abs(Math.min(widthPt, heightPt) - 612) < 6;
       const name = isA4 ? 'A4' : isLetter ? 'Letter' : `${Math.round(widthPt)}×${Math.round(heightPt)}pt`;
       return orientation === 'landscape' ? `${name} Lanskap` : name;
-    }, [plan.layoutB]);
+    }, [previewLayoutB]);
+
+    const handleScopeChange = useCallback(
+      (nextScope: PrintScope) => {
+        if (nextScope === scope) return;
+        startTransition(() => setScope(nextScope));
+      },
+      [scope],
+    );
+
+    const handleLayoutModeChange = useCallback(
+      (nextMode: PrintLayoutMode) => {
+        if (nextMode === layoutMode) return;
+        startTransition(() => setLayoutMode(nextMode));
+      },
+      [layoutMode],
+    );
 
     return (
       <div
@@ -1139,7 +1293,7 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
             >
               <button
                 type="button"
-                onClick={() => setScope('changes')}
+                onClick={() => handleScopeChange('changes')}
                 aria-pressed={scope === 'changes'}
                 className={`inline-flex h-6 items-center gap-1 rounded-sm px-2 @min-[880px]:px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                   scope === 'changes'
@@ -1150,12 +1304,12 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
                 <span className="hidden @min-[760px]:inline">Halaman Berubah</span>
                 <span className="@min-[760px]:hidden">Berubah</span>
                 <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                  ({activeChangedCount})
+                  ({plan ? activeChangedCount : '…'})
                 </span>
               </button>
               <button
                 type="button"
-                onClick={() => setScope('all')}
+                onClick={() => handleScopeChange('all')}
                 aria-pressed={scope === 'all'}
                 className={`inline-flex h-6 items-center gap-1 rounded-sm px-2 @min-[880px]:px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                   scope === 'all'
@@ -1165,7 +1319,7 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
               >
                 <span>Semua</span>
                 <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                  ({activeTotalPages})
+                  ({plan ? activeTotalPages : '…'})
                 </span>
               </button>
             </div>
@@ -1178,7 +1332,7 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
             >
               <button
                 type="button"
-                onClick={() => setLayoutMode('side-by-side')}
+                onClick={() => handleLayoutModeChange('side-by-side')}
                 aria-pressed={layoutMode === 'side-by-side'}
                 title="Tampilkan lembar Asli (A) dan Revisi (B) berdampingan"
                 className={`inline-flex h-6 items-center gap-1 rounded-sm px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
@@ -1192,7 +1346,7 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
               </button>
               <button
                 type="button"
-                onClick={() => setLayoutMode('redline')}
+                onClick={() => handleLayoutModeChange('redline')}
                 aria-pressed={layoutMode === 'redline'}
                 title="Tampilkan satu lembar cetak gabungan dengan tanda revisi seperti Microsoft Word"
                 className={`inline-flex h-6 items-center gap-1 rounded-sm px-2 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
@@ -1286,12 +1440,12 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
                 <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               <span className="border-x border-slate-200 px-2.5 font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap">
-                Hal {currentPage} / {activeTotalPages}
+                {plan ? `Hal ${currentPage} / ${activeTotalPages}` : 'Menyiapkan…'}
               </span>
               <button
                 type="button"
                 onClick={() => scrollToPage(currentPage + 1)}
-                disabled={currentPage >= activeTotalPages}
+                disabled={!plan || currentPage >= activeTotalPages}
                 aria-label="Halaman cetak berikutnya"
                 className="flex h-full items-center px-1.5 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35"
               >
@@ -1302,8 +1456,67 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
         </div>
 
         {/* Scrollable Physical Paper Desk */}
-        <div ref={scrollRef} className="diff-scroll flex-1 overflow-y-auto px-4 py-5 sm:px-6">
-          {scope === 'changes' && activeChangedCount === 0 ? (
+        <div ref={scrollRef} className="diff-scroll relative flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+          {!isDeskReady || !plan ? (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="docx-print-loading"
+              className="mx-auto max-w-[1440px] space-y-5"
+            >
+              <div className="flex items-center justify-between px-1 text-xs text-slate-500">
+                <span className="inline-flex items-center gap-2 font-medium text-slate-700">
+                  <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
+                  Menyiapkan tata letak cetak {paperSizeLabel}…
+                </span>
+                <span>Memprioritaskan halaman yang berubah</span>
+              </div>
+
+              <div className="rounded-lg border border-slate-200/90 bg-slate-100/70 p-4">
+                <div className="mb-3 flex items-center justify-between border-b border-slate-200/80 pb-2">
+                  <div className="h-3.5 w-28 animate-pulse rounded bg-slate-200" />
+                  <div className="h-3.5 w-24 animate-pulse rounded bg-slate-200" />
+                </div>
+                <div className="flex flex-col items-center justify-center gap-4 @min-[640px]:flex-row @min-[640px]:items-start">
+                  {(layoutMode === 'side-by-side' ? ['Asli (A)', 'Revisi (B)'] : ['Redline']).map(
+                    (label) => {
+                      const skW = Math.round(previewLayoutB.widthPt * PT_TO_PX * effectiveScale);
+                      const skH = Math.round(previewLayoutB.heightPt * PT_TO_PX * effectiveScale);
+                      return (
+                        <div key={label} className="flex flex-col items-center">
+                          <div
+                            className="mb-1.5 flex items-center justify-between px-0.5 text-[11px] text-slate-500"
+                            style={{ width: `${skW}px`, maxWidth: '100%' }}
+                          >
+                            <span className="font-medium text-slate-600">{label}</span>
+                            <span className="font-mono text-slate-400">Menyusun…</span>
+                          </div>
+                          <div
+                            className="flex flex-col justify-between rounded-[2px] bg-white p-7 shadow-[0_2px_10px_rgba(15,23,42,0.08),0_0_0_1px_rgba(15,23,42,0.06)]"
+                            style={{ width: `${skW}px`, maxWidth: '100%', height: `${skH}px` }}
+                          >
+                            <div className="space-y-3 animate-pulse">
+                              <div className="h-3.5 w-3/5 rounded bg-slate-200" />
+                              <div className="h-2.5 w-full rounded bg-slate-100" />
+                              <div className="h-2.5 w-11/12 rounded bg-slate-100" />
+                              <div className="h-2.5 w-4/5 rounded bg-slate-100" />
+                              <div className="mt-6 h-3 w-2/5 rounded bg-slate-200/80" />
+                              <div className="h-2.5 w-full rounded bg-slate-100" />
+                              <div className="h-2.5 w-5/6 rounded bg-slate-100" />
+                            </div>
+                            <div className="space-y-2.5 animate-pulse">
+                              <div className="h-2.5 w-full rounded bg-slate-100" />
+                              <div className="h-2.5 w-2/3 rounded bg-slate-100" />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : scope === 'changes' && activeChangedCount === 0 ? (
             <div className="mx-auto mt-8 flex max-w-md flex-col items-center rounded-lg border border-emerald-200 bg-white p-8 text-center shadow-2xs">
               <CheckCircle2 className="h-8 w-8 text-emerald-600" aria-hidden="true" />
               <p className="mt-3 font-display text-sm font-semibold text-slate-900">
@@ -1314,25 +1527,34 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
               </p>
               <button
                 type="button"
-                onClick={() => setScope('all')}
+                onClick={() => handleScopeChange('all')}
                 className="mt-4 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
               >
                 Tampilkan Semua {activeTotalPages} Halaman
               </button>
             </div>
           ) : (
-            <div className="mx-auto max-w-[1440px] space-y-5">
+            <div
+              className={`mx-auto max-w-[1440px] space-y-5 transition-opacity duration-150 ${
+                isTransitionPending ? 'opacity-65' : 'opacity-100'
+              }`}
+            >
               {/* Compact Print Summary Line */}
               <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-600 tabular-nums">
                 <span>
                   {docA.fileName} vs {docB.fileName} · Estimasi {activeTotalPages} halaman ({paperSizeLabel})
                 </span>
-                <span>
-                  {scope === 'changes'
-                    ? activeTotalPages - activeChangedCount === 0
-                      ? `Semua ${activeChangedCount} halaman memiliki perubahan`
-                      : `Memprioritaskan ${activeChangedCount} halaman berubah · ${activeTotalPages - activeChangedCount} halaman identik ditunda`
-                    : `Menampilkan seluruh ${activeTotalPages} halaman (${activeChangedCount} berubah)`}
+                <span className="inline-flex items-center gap-2">
+                  {isTransitionPending && (
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-slate-300 border-t-slate-800" />
+                  )}
+                  {isTransitionPending
+                    ? 'Memperbarui tampilan cetak…'
+                    : scope === 'changes'
+                      ? activeTotalPages - activeChangedCount === 0
+                        ? `Semua ${activeChangedCount} halaman memiliki perubahan`
+                        : `Memprioritaskan ${activeChangedCount} halaman berubah · ${activeTotalPages - activeChangedCount} halaman identik ditunda`
+                      : `Menampilkan seluruh ${activeTotalPages} halaman (${activeChangedCount} berubah)`}
                 </span>
               </div>
 
@@ -1366,7 +1588,7 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
                           </button>
                           <button
                             type="button"
-                            onClick={() => setScope('all')}
+                            onClick={() => handleScopeChange('all')}
                             className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-slate-800"
                           >
                             Mode Semua ({activeTotalPages})

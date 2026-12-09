@@ -5,6 +5,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useTransition,
 } from 'react';
 import {
   AlertCircle,
@@ -91,6 +92,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
     diff,
     index: 0,
   });
+  const [isViewTransitionPending, startViewTransition] = useTransition();
 
   const viewportRef = useRef<VirtualizedDiffHandle>(null);
   const printViewportRef = useRef<DocxPrintHandle>(null);
@@ -217,7 +219,9 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
     (nextFilter: FilterType) => {
       if (nextFilter === filter) return;
       captureAnchorBeforeTransition(nextFilter, effectiveViewMode);
-      setFilter(nextFilter);
+      startViewTransition(() => {
+        setFilter(nextFilter);
+      });
     },
     [filter, effectiveViewMode, captureAnchorBeforeTransition],
   );
@@ -228,7 +232,9 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
       if (effectiveViewMode !== 'visual' && nextMode !== 'visual') {
         captureAnchorBeforeTransition(filter, nextMode);
       }
-      setViewMode(nextMode);
+      startViewTransition(() => {
+        setViewMode(nextMode);
+      });
     },
     [filter, effectiveViewMode, captureAnchorBeforeTransition],
   );
@@ -733,46 +739,66 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
         )}
 
         {/* Active Viewport: Rendered PDF Visual Diff, Word Print Layout (DOCX), OR Virtualized Diff */}
-        {effectiveViewMode === 'visual' && isPdfVsPdf && docA.rawPdfBytes && docB.rawPdfBytes ? (
-          <PdfVisualDiffViewport
-            pdfBytesA={docA.rawPdfBytes}
-            pdfBytesB={docB.rawPdfBytes}
-            docAName={docA.fileName}
-            docBName={docB.fileName}
-          />
-        ) : effectiveViewMode === 'visual' ? (
-          <DocxPrintDiffViewport
-            ref={printViewportRef}
-            docA={docA}
-            docB={docB}
-            diff={diff}
-            compareMode={options.mode}
-            activeRowId={activeRowId}
-            onSelectRow={handleRowSelect}
-          />
-        ) : (
-          <VirtualizedDiffViewport
-            ref={viewportRef}
-            rows={visibleRows}
-            viewMode={effectiveViewMode === 'unified' ? 'unified' : 'split'}
-            compareMode={options.mode}
-            syncScroll={syncScroll}
-            docAName={docA.fileName}
-            docBName={docB.fileName}
-            activeRowId={activeRowId}
-            activeSearchRowId={activeSearchRowId}
-            searchQuery={trimmedQuery}
-            hasNoChanges={diff.stats.totalChanges === 0}
-            totalDocRows={diff.rows.length}
-            onEnableFullMode={
-              options.mode === 'text'
-                ? () => onChangeOptions({ ...options, mode: 'full' })
-                : undefined
-            }
-            onSelectRow={handleRowSelect}
-            onResetFilters={handleResetFilters}
-          />
-        )}
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          {effectiveViewMode === 'visual' && isPdfVsPdf && docA.rawPdfBytes && docB.rawPdfBytes ? (
+            <PdfVisualDiffViewport
+              pdfBytesA={docA.rawPdfBytes}
+              pdfBytesB={docB.rawPdfBytes}
+              docAName={docA.fileName}
+              docBName={docB.fileName}
+            />
+          ) : effectiveViewMode === 'visual' ? (
+            <DocxPrintDiffViewport
+              ref={printViewportRef}
+              docA={docA}
+              docB={docB}
+              diff={diff}
+              compareMode={options.mode}
+              activeRowId={activeRowId}
+              onSelectRow={handleRowSelect}
+            />
+          ) : (
+            <VirtualizedDiffViewport
+              ref={viewportRef}
+              rows={visibleRows}
+              viewMode={effectiveViewMode === 'unified' ? 'unified' : 'split'}
+              compareMode={options.mode}
+              syncScroll={syncScroll}
+              docAName={docA.fileName}
+              docBName={docB.fileName}
+              activeRowId={activeRowId}
+              activeSearchRowId={activeSearchRowId}
+              searchQuery={trimmedQuery}
+              hasNoChanges={diff.stats.totalChanges === 0}
+              totalDocRows={diff.rows.length}
+              onEnableFullMode={
+                options.mode === 'text'
+                  ? () => onChangeOptions({ ...options, mode: 'full' })
+                  : undefined
+              }
+              onSelectRow={handleRowSelect}
+              onResetFilters={handleResetFilters}
+            />
+          )}
+
+          {(recalculating || isViewTransitionPending) && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="workspace-loading-overlay"
+              className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-50/88 backdrop-blur-[1px]"
+            >
+              <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
+                <span className="text-xs font-medium text-slate-800">
+                  {recalculating
+                    ? 'Menghitung ulang perbandingan dokumen…'
+                    : 'Menyiapkan tampilan perbandingan…'}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
       </main>
     </div>
   );

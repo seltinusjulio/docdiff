@@ -70,7 +70,13 @@ export default function App() {
   useEmbeddedDocumentFonts(docA?.embeddedFonts, docB?.embeddedFonts);
 
   const runComparison = useCallback(
-    async (left: ParsedDocument, right: ParsedDocument, opts: DiffOptions, isRecalc = false) => {
+    async (
+      left: ParsedDocument,
+      right: ParsedDocument,
+      opts: DiffOptions,
+      isRecalc = false,
+      commitDocs?: { docA: ParsedDocument; docB: ParsedDocument },
+    ) => {
       const reqSeq = ++compareSeqRef.current;
       setErrorMessage(null);
       if (isRecalc) setRecalculating(true);
@@ -79,6 +85,10 @@ export default function App() {
       try {
         const result = await computeDiffAsync(left.blocks, right.blocks, opts);
         if (reqSeq !== compareSeqRef.current) return;
+        if (commitDocs) {
+          setDocA(commitDocs.docA);
+          setDocB(commitDocs.docB);
+        }
         setDiffResult(result);
       } catch (err) {
         if (reqSeq !== compareSeqRef.current) return;
@@ -130,11 +140,14 @@ export default function App() {
   const handleSwapDocs = useCallback(() => {
     const nextA = docB;
     const nextB = docA;
+    if (diffResult && nextA && nextB) {
+      // Commit swapped documents atomically alongside their freshly computed diff
+      // so the workspace never flashes mismatched A/B headers against stale diff rows.
+      void runComparison(nextA, nextB, options, true, { docA: nextA, docB: nextB });
+      return;
+    }
     setDocA(nextA);
     setDocB(nextB);
-    if (diffResult && nextA && nextB) {
-      void runComparison(nextA, nextB, options, true);
-    }
   }, [docA, docB, diffResult, options, runComparison]);
 
   const handleStartCompare = useCallback(() => {
@@ -154,6 +167,16 @@ export default function App() {
       setLoadingState((prev) => ({ ...prev, preset: true }));
       setComparing(true);
       try {
+        // Yield one paint frame so loading UI renders smoothly before generating large sample buffers
+        await new Promise<void>((resolve) => {
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => resolve());
+          } else {
+            setTimeout(resolve, 0);
+          }
+        });
+        if (reqSeq !== compareSeqRef.current) return;
+
         const { meta, oldBuffer, newBuffer } = generateSampleDocxPair(presetId);
         const effectiveOptions: DiffOptions = {
           ...options,
@@ -167,10 +190,10 @@ export default function App() {
           parseDocumentAsync(newBuffer, meta.revisedName, newBuffer.byteLength),
         ]);
         if (reqSeq !== compareSeqRef.current) return;
-        setDocA(parsedA);
-        setDocB(parsedB);
         const result = await computeDiffAsync(parsedA.blocks, parsedB.blocks, effectiveOptions);
         if (reqSeq !== compareSeqRef.current) return;
+        setDocA(parsedA);
+        setDocB(parsedB);
         setDiffResult(result);
       } catch (err) {
         if (reqSeq !== compareSeqRef.current) return;
@@ -278,7 +301,7 @@ export default function App() {
             docB={docB}
             diff={diffResult}
             options={options}
-            recalculating={recalculating}
+            recalculating={recalculating || comparing}
             errorMessage={errorMessage}
             onDismissError={() => setErrorMessage(null)}
             mobileSidebarOpen={mobileSidebarOpen}

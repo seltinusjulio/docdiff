@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -340,7 +340,8 @@ const DirectBitmapCanvas: React.FC<{
       ref={canvasRef}
       role="img"
       aria-label={ariaLabel}
-      className="block h-auto w-full select-none"
+      style={{ aspectRatio: `${snapshot.width} / ${snapshot.height}` }}
+      className="block h-auto w-full select-none bg-white"
     />
   );
 };
@@ -370,6 +371,8 @@ interface PdfPageComparisonCardProps {
   docAName: string;
   docBName: string;
   zoom: number;
+  defaultPageWidth: number;
+  defaultPageHeight: number;
   layoutMode: VisualLayoutMode;
   showHighlights: boolean;
   onDiffMeasured: (pageNumber: number, hasDiff: boolean, regionCount: number) => void;
@@ -385,6 +388,8 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
   docAName,
   docBName,
   zoom,
+  defaultPageWidth,
+  defaultPageHeight,
   layoutMode,
   showHighlights,
   onDiffMeasured,
@@ -719,15 +724,20 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
     };
   }, [hasA, hasB, cachedSummary]);
 
-  const estimatedSheetHeight = Math.round((cachedSummary?.baseHeight ?? 560) * zoom);
-  const overlayDisplayWidth = Math.round((cachedSummary?.baseWidth ?? 595) * zoom);
+  const pageBaseWidth = cachedSummary?.baseWidth ?? defaultPageWidth;
+  const pageBaseHeight = cachedSummary?.baseHeight ?? defaultPageHeight;
+  const displaySheetWidth = Math.round(pageBaseWidth * zoom);
+  const pageAspectRatio = `${pageBaseWidth} / ${pageBaseHeight}`;
 
   const renderPageSheet = (side: 'A' | 'B', snap: RenderedBitmapSnapshot | null, exists: boolean) => {
     const label = side === 'A' ? `Dokumen Asli (A) — ${docAName}` : `Dokumen Revisi (B) — ${docBName}`;
     const activeSnap = snap && (snap.bitmap || snap.fallbackCanvas) ? snap : null;
     return (
       <div className="flex min-w-0 flex-1 flex-col items-center">
-        <div className="mb-1.5 flex w-full items-center justify-between px-1 text-[11px] text-slate-500">
+        <div
+          className="mb-1.5 flex w-full items-center justify-between px-1 text-[11px] text-slate-500"
+          style={{ maxWidth: `${displaySheetWidth}px` }}
+        >
           <span className="truncate font-medium text-slate-700" title={label}>
             {side === 'A' ? 'Asli (A)' : 'Revisi (B)'}
           </span>
@@ -737,7 +747,10 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
         </div>
 
         {!exists ? (
-          <div className="flex min-h-[360px] w-full max-w-[595px] items-center justify-center rounded-md border border-dashed border-slate-300 bg-slate-50/70 px-6 text-center text-xs text-slate-500">
+          <div
+            className="flex w-full items-center justify-center rounded-md border border-dashed border-slate-300 bg-slate-50/70 px-6 text-center text-xs text-slate-500"
+            style={{ width: `${displaySheetWidth}px`, maxWidth: '100%', aspectRatio: pageAspectRatio }}
+          >
             Halaman {pageNumber} tidak terdapat pada {side === 'A' ? 'Dokumen Asli' : 'Dokumen Revisi'}.
           </div>
         ) : state.status === 'error' ? (
@@ -746,14 +759,16 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
           </div>
         ) : !isNearViewport || !activeSnap ? (
           <div
-            className="flex w-full max-w-[595px] flex-col items-center justify-center rounded-md border border-slate-200 bg-white text-xs text-slate-500 shadow-xs"
-            style={{ minHeight: `${Math.min(Math.max(estimatedSheetHeight, 360), 960)}px` }}
+            className="flex w-full flex-col items-center justify-center rounded border border-slate-200 bg-white text-xs text-slate-500 shadow-xs"
+            style={{ width: `${displaySheetWidth}px`, maxWidth: '100%', aspectRatio: pageAspectRatio }}
           >
-            {isNearViewport && (
+            {isNearViewport ? (
               <>
                 <span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
-                <span className="mt-2.5">Merender halaman {pageNumber}...</span>
+                <span className="mt-2.5">Merender halaman {pageNumber}…</span>
               </>
+            ) : (
+              <span className="text-slate-400">Halaman {pageNumber} — siap dirender</span>
             )}
           </div>
         ) : (
@@ -827,20 +842,22 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
             </div>
           ) : !isNearViewport || !activeOverlaySnap ? (
             <div
-              className="flex w-full max-w-[595px] flex-col items-center justify-center rounded-md border border-slate-200 bg-white text-xs text-slate-500"
-              style={{ minHeight: `${Math.min(Math.max(estimatedSheetHeight, 360), 960)}px` }}
+              className="flex w-full flex-col items-center justify-center rounded border border-slate-200 bg-white text-xs text-slate-500 shadow-xs"
+              style={{ width: `${displaySheetWidth}px`, maxWidth: '100%', aspectRatio: pageAspectRatio }}
             >
-              {isNearViewport && (
+              {isNearViewport ? (
                 <>
                   <span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
-                  <span className="mt-2.5">Menyusun overlay visual halaman {pageNumber}...</span>
+                  <span className="mt-2.5">Menyusun overlay visual halaman {pageNumber}…</span>
                 </>
+              ) : (
+                <span className="text-slate-400">Overlay halaman {pageNumber} — siap dirender</span>
               )}
             </div>
           ) : (
             <div
               className="overflow-hidden rounded border border-slate-200 bg-white shadow-xs"
-              style={{ width: `${overlayDisplayWidth}px`, maxWidth: '100%' }}
+              style={{ width: `${displaySheetWidth}px`, maxWidth: '100%' }}
             >
               <DirectBitmapCanvas
                 snapshot={activeOverlaySnap}
@@ -866,6 +883,8 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
     pdfA: PDFDocumentProxy | null;
     pdfB: PDFDocumentProxy | null;
     totalPages: number;
+    defaultPageWidth: number;
+    defaultPageHeight: number;
     error: string | null;
   } | null>(null);
 
@@ -873,6 +892,7 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
   const [showHighlights, setShowHighlights] = useState(true);
   const [onlyChangedPages, setOnlyChangedPages] = useState(false);
   const [zoomIdx, setZoomIdx] = useState(1); // 100%
+  const [isTransitionPending, startTransition] = useTransition();
   const [pageCursor, setPageCursor] = useState<{ bytesA: Uint8Array; bytesB: Uint8Array; page: number }>({
     bytesA: pdfBytesA,
     bytesB: pdfBytesB,
@@ -912,6 +932,8 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
           pdfA: activeSession.pdfA,
           pdfB: activeSession.pdfB,
           totalPages: activeSession.totalPages,
+          defaultPageWidth: activeSession.defaultPageWidth,
+          defaultPageHeight: activeSession.defaultPageHeight,
         }
       : null;
   const loadError = activeSession?.error ?? null;
@@ -941,12 +963,35 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
 
         const [pdfA, pdfB] = await Promise.all([loadingA.promise, loadingB.promise]);
         if (cancelled) return;
+
+        // Read page 1 natural dimensions immediately (<2ms) so all page placeholders reserve
+        // exact PDF sheet aspect ratios and never jump vertically when canvases finish rendering.
+        let defaultPageWidth = 595;
+        let defaultPageHeight = 842;
+        try {
+          const sampleDoc = pdfB.numPages > 0 ? pdfB : pdfA;
+          if (sampleDoc.numPages > 0) {
+            const firstPage = await sampleDoc.getPage(1);
+            const vp = firstPage.getViewport({ scale: 1.0 });
+            if (vp.width > 50 && vp.height > 50) {
+              defaultPageWidth = Math.round(vp.width);
+              defaultPageHeight = Math.round(vp.height);
+            }
+            firstPage.cleanup();
+          }
+        } catch {
+          // Fall back to standard A4 dimensions
+        }
+        if (cancelled) return;
+
         setLoadedSession({
           bytesA: pdfBytesA,
           bytesB: pdfBytesB,
           pdfA,
           pdfB,
           totalPages: Math.max(pdfA.numPages, pdfB.numPages, 1),
+          defaultPageWidth,
+          defaultPageHeight,
           error: null,
         });
       } catch (err) {
@@ -957,6 +1002,8 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
           pdfA: null,
           pdfB: null,
           totalPages: 0,
+          defaultPageWidth: 595,
+          defaultPageHeight: 842,
           error:
             err instanceof Error
               ? err.message
@@ -1051,7 +1098,7 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
           >
             <button
               type="button"
-              onClick={() => setLayoutMode('side-by-side')}
+              onClick={() => startTransition(() => setLayoutMode('side-by-side'))}
               aria-pressed={layoutMode === 'side-by-side'}
               className={`inline-flex h-6 items-center rounded-sm px-2 @min-[860px]:px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 layoutMode === 'side-by-side'
@@ -1064,7 +1111,7 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setLayoutMode('overlay')}
+              onClick={() => startTransition(() => setLayoutMode('overlay'))}
               aria-pressed={layoutMode === 'overlay'}
               className={`inline-flex h-6 items-center gap-1 rounded-sm px-2 @min-[860px]:px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 layoutMode === 'overlay'
@@ -1108,7 +1155,7 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
             <input
               type="checkbox"
               checked={onlyChangedPages}
-              onChange={(e) => setOnlyChangedPages(e.target.checked)}
+              onChange={(e) => startTransition(() => setOnlyChangedPages(e.target.checked))}
               className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
             />
             <span className="hidden @min-[760px]:inline">Hanya halaman berubah</span>
@@ -1214,18 +1261,26 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
             </button>
           </div>
         ) : (
-          <div className="mx-auto max-w-[1360px] space-y-5">
-            {measuredPagesCount > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-600 tabular-nums">
-                <span>
-                  {docAName} ({pdfDocs.pdfA.numPages} hal.) vs {docBName} ({pdfDocs.pdfB.numPages}{' '}
-                  hal.)
-                </span>
-                <span>
-                  {changedPagesCount} dari {pdfDocs.totalPages} halaman memiliki perbedaan visual
-                </span>
-              </div>
-            )}
+          <div
+            className={`mx-auto max-w-[1360px] space-y-5 transition-opacity duration-150 ${
+              isTransitionPending ? 'opacity-65' : 'opacity-100'
+            }`}
+          >
+            {/* Persistent summary bar — never pops in late or shifts page cards downward */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-600 tabular-nums">
+              <span>
+                {docAName} ({pdfDocs.pdfA.numPages} hal.) vs {docBName} ({pdfDocs.pdfB.numPages}{' '}
+                hal.)
+              </span>
+              <span className="inline-flex items-center gap-2">
+                {(isTransitionPending || measuredPagesCount === 0) && (
+                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-slate-300 border-t-slate-800" />
+                )}
+                {measuredPagesCount > 0
+                  ? `${changedPagesCount} dari ${pdfDocs.totalPages} halaman memiliki perbedaan visual`
+                  : 'Menganalisis perbedaan visual halaman…'}
+              </span>
+            </div>
 
             {pageNumbers.map((pageNumber) => (
               <PdfPageComparisonCard
@@ -1238,6 +1293,8 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
                 docAName={docAName}
                 docBName={docBName}
                 zoom={zoom}
+                defaultPageWidth={pdfDocs.defaultPageWidth}
+                defaultPageHeight={pdfDocs.defaultPageHeight}
                 layoutMode={layoutMode}
                 showHighlights={showHighlights}
                 onDiffMeasured={handleDiffMeasured}

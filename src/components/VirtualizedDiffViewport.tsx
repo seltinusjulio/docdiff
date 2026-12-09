@@ -1352,7 +1352,8 @@ export const VirtualizedDiffViewport = forwardRef<
     }, []);
 
     const rowsIdentity = getRowsIdentity(rows);
-    const layoutScope = `${viewMode}:${isDesktop ? 1 : 0}:${compareMode}:${rowsIdentity}:${rows.length}:${fontVersion}`;
+    const baseScope = `${viewMode}:${isDesktop ? 1 : 0}:${compareMode}:${rowsIdentity}:${rows.length}`;
+    const layoutScope = `${baseScope}:${fontVersion}`;
     const layoutScopeRef = useRef(layoutScope);
     useLayoutEffect(() => {
       layoutScopeRef.current = layoutScope;
@@ -1361,6 +1362,24 @@ export const VirtualizedDiffViewport = forwardRef<
     const [heightCache, setHeightCache] = useState<RowHeightCache>(() =>
       createRowHeightCache(layoutScope),
     );
+    const [fallbackSettledScope, setFallbackSettledScope] = useState<string | null>(null);
+
+    const hasMeasuredCurrentScope =
+      heightCache.scope.startsWith(`${baseScope}:`) &&
+      (isDualPane
+        ? heightCache.left.size > 0 || heightCache.right.size > 0
+        : heightCache.single.size > 0);
+    const isInitialMeasureReady =
+      rows.length === 0 || hasMeasuredCurrentScope || fallbackSettledScope === baseScope;
+
+    // Safety fallback: ensure rows always reveal promptly even if ResizeObserver is unavailable
+    useEffect(() => {
+      if (isInitialMeasureReady) return;
+      const timer = window.setTimeout(() => {
+        setFallbackSettledScope(baseScope);
+      }, 180);
+      return () => window.clearTimeout(timer);
+    }, [isInitialMeasureReady, baseScope]);
 
     const flushControllerRef = useRef<HeightFlushController | null>(null);
     const getFlushController = useCallback((): HeightFlushController => {
@@ -1695,7 +1714,7 @@ export const VirtualizedDiffViewport = forwardRef<
       return (
         <div
           data-testid="diff-scroll-container"
-          className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-slate-200 bg-white"
+          className="relative grid min-h-0 flex-1 grid-cols-2 divide-x divide-slate-200 bg-white"
         >
           {/* Left Panel: Original Document (A) */}
           <div className="flex min-h-0 min-w-0 flex-col">
@@ -1715,7 +1734,9 @@ export const VirtualizedDiffViewport = forwardRef<
               onWheel={clearPinnedAnchor}
               onTouchStart={clearPinnedAnchor}
               onPointerDown={clearPinnedAnchor}
-              className="diff-scroll relative min-h-0 flex-1 overflow-y-auto"
+              className={`diff-scroll relative min-h-0 flex-1 overflow-y-auto transition-opacity duration-100 ${
+                isInitialMeasureReady ? 'opacity-100' : 'pointer-events-none opacity-0'
+              }`}
             >
               <div style={{ height: `${totalHeight}px` }} className="relative w-full">
                 {leftVisible.map((row, localIdx) => {
@@ -1759,7 +1780,9 @@ export const VirtualizedDiffViewport = forwardRef<
               onWheel={clearPinnedAnchor}
               onTouchStart={clearPinnedAnchor}
               onPointerDown={clearPinnedAnchor}
-              className="diff-scroll relative min-h-0 flex-1 overflow-y-auto"
+              className={`diff-scroll relative min-h-0 flex-1 overflow-y-auto transition-opacity duration-100 ${
+                isInitialMeasureReady ? 'opacity-100' : 'pointer-events-none opacity-0'
+              }`}
             >
               <div style={{ height: `${totalHeight}px` }} className="relative w-full">
                 {rightVisible.map((row, localIdx) => {
@@ -1784,6 +1807,29 @@ export const VirtualizedDiffViewport = forwardRef<
               </div>
             </div>
           </div>
+
+          {!isInitialMeasureReady && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="diff-rows-loading-skeleton"
+              className="pointer-events-none absolute inset-x-0 bottom-0 top-[33px] z-20 grid grid-cols-2 divide-x divide-slate-200 bg-white"
+            >
+              {[0, 1].map((col) => (
+                <div key={col} className="space-y-3 p-4 animate-pulse">
+                  {Array.from({ length: 8 }).map((_, idx) => (
+                    <div key={idx} className="flex items-start gap-3 border-b border-slate-100 pb-3">
+                      <div className="h-3 w-7 shrink-0 rounded bg-slate-100" />
+                      <div className="flex-1 space-y-2">
+                        <div className="h-3 w-11/12 rounded bg-slate-200/80" />
+                        <div className="h-3 w-3/4 rounded bg-slate-100" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       );
     }
@@ -1822,35 +1868,58 @@ export const VirtualizedDiffViewport = forwardRef<
           </div>
         )}
 
-        <div
-          ref={singleScrollRef}
-          data-testid="diff-scroll-container"
-          onScroll={(e) => setSingleScrollTop(e.currentTarget.scrollTop)}
-          onWheel={clearPinnedAnchor}
-          onTouchStart={clearPinnedAnchor}
-          onPointerDown={clearPinnedAnchor}
-          className="diff-scroll relative min-h-0 flex-1 overflow-y-auto"
-        >
-          <div style={{ height: `${totalHeight}px` }} className="relative w-full">
-            {visibleSlice.map((row, localIdx) => {
-              const absoluteIdx = singleSlice.startIdx + localIdx;
-              return (
-                <SingleStreamRow
-                  key={row.id}
-                  row={row}
-                  top={offsets[absoluteIdx]}
-                  viewMode={viewMode}
-                  compareMode={compareMode}
-                  measureKey={layoutScope}
-                  isActive={activeRowId === row.id}
-                  isActiveSearchMatch={activeSearchRowId === row.id}
-                  searchQuery={searchQuery}
-                  onHeight={handleSingleRowHeight}
-                  onSelect={onSelectRow}
-                />
-              );
-            })}
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            ref={singleScrollRef}
+            data-testid="diff-scroll-container"
+            onScroll={(e) => setSingleScrollTop(e.currentTarget.scrollTop)}
+            onWheel={clearPinnedAnchor}
+            onTouchStart={clearPinnedAnchor}
+            onPointerDown={clearPinnedAnchor}
+            className={`diff-scroll relative min-h-0 flex-1 overflow-y-auto transition-opacity duration-100 ${
+              isInitialMeasureReady ? 'opacity-100' : 'pointer-events-none opacity-0'
+            }`}
+          >
+            <div style={{ height: `${totalHeight}px` }} className="relative w-full">
+              {visibleSlice.map((row, localIdx) => {
+                const absoluteIdx = singleSlice.startIdx + localIdx;
+                return (
+                  <SingleStreamRow
+                    key={row.id}
+                    row={row}
+                    top={offsets[absoluteIdx]}
+                    viewMode={viewMode}
+                    compareMode={compareMode}
+                    measureKey={layoutScope}
+                    isActive={activeRowId === row.id}
+                    isActiveSearchMatch={activeSearchRowId === row.id}
+                    searchQuery={searchQuery}
+                    onHeight={handleSingleRowHeight}
+                    onSelect={onSelectRow}
+                  />
+                );
+              })}
+            </div>
           </div>
+
+          {!isInitialMeasureReady && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="diff-rows-loading-skeleton"
+              className="pointer-events-none absolute inset-0 z-20 space-y-3 bg-white p-4 sm:px-5 animate-pulse"
+            >
+              {Array.from({ length: 8 }).map((_, idx) => (
+                <div key={idx} className="flex items-start gap-3 border-b border-slate-100 pb-3">
+                  <div className="h-3 w-12 shrink-0 rounded bg-slate-100" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3 w-11/12 rounded bg-slate-200/80" />
+                    <div className="h-3 w-2/3 rounded bg-slate-100" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     );

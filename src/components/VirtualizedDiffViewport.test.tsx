@@ -589,4 +589,27 @@ describe('VirtualizedDiffViewport height measurement stability (React StrictMode
       'Tambah',
     );
   });
+
+  test('shows loading skeleton placeholder until first height measurement flush settles', () => {
+    const longRow = createLongModifyRow(900);
+    heightResolver = () => ({ rectHeight: 120 });
+
+    renderViewport({ rows: [longRow], viewMode: 'split', compareMode: 'full' });
+
+    // Before the first RAF measurement flush, skeleton placeholder shields unmeasured rows
+    expect(container.querySelector('[data-testid="diff-rows-loading-skeleton"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="pane-scroll-left"]')?.className,
+    ).toContain('opacity-0');
+
+    // After measurement flush settles, skeleton disappears and rows reveal cleanly
+    act(() => {
+      flushAnimationFrames();
+    });
+
+    expect(container.querySelector('[data-testid="diff-rows-loading-skeleton"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pane-scroll-left"]')?.className,
+    ).toContain('opacity-100');
+  });
 });

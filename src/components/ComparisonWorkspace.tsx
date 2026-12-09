@@ -14,8 +14,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Filter,
   Link2,
-  PanelLeftClose,
   PanelLeftOpen,
   Search,
   Unlink2,
@@ -340,50 +340,45 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
         onCloseMobile={onCloseMobileSidebar}
       />
 
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Workspace Control Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2.5">
-          {/* Left group: Sidebar collapse + View mode + Filter segmented controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Desktop Sidebar Toggle */}
-            <button
-              type="button"
-              onClick={() => setDesktopSidebarCollapsed((v) => !v)}
-              aria-expanded={!desktopSidebarCollapsed}
-              aria-label={
-                desktopSidebarCollapsed
-                  ? 'Tampilkan panel ringkasan'
-                  : 'Sembunyikan panel ringkasan'
-              }
-              title={
-                desktopSidebarCollapsed
-                  ? 'Tampilkan panel ringkasan & statistik'
-                  : 'Ciutkan panel ringkasan & statistik'
-              }
-              className="hidden lg:inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap shrink-0"
-            >
-              {desktopSidebarCollapsed ? (
-                <>
-                  <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Ringkasan</span>
-                </>
-              ) : (
-                <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
+      <main className="@container flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Workspace Control Toolbar — single-row container-query adaptive bar aligned with sidebar header (44px) */}
+        <div
+          data-testid="workspace-toolbar"
+          className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 @min-[720px]:px-4"
+        >
+          {/* Left group: Contextual Sidebar Restore + View Mode + Filter Control */}
+          <div className="flex shrink-0 items-center gap-2">
+            {/* Desktop Sidebar Restore (only visible when sidebar is collapsed — eliminates duplicate collapse icon) */}
+            {desktopSidebarCollapsed && (
+              <>
+                <button
+                  type="button"
+                  data-testid="toolbar-expand-sidebar"
+                  onClick={() => setDesktopSidebarCollapsed(false)}
+                  aria-expanded={false}
+                  aria-label="Tampilkan panel ringkasan"
+                  title="Tampilkan panel ringkasan & statistik"
+                  className="hidden lg:inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900 whitespace-nowrap shrink-0"
+                >
+                  <PanelLeftOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="hidden @min-[920px]:inline">Ringkasan</span>
+                </button>
+                <span aria-hidden="true" className="hidden lg:block h-4 w-px bg-slate-200 shrink-0" />
+              </>
+            )}
 
             {/* View Mode Toggle */}
             <div
               role="group"
               aria-label="Mode tampilan perbandingan"
-              className="inline-flex items-center rounded-md bg-slate-100 p-0.5"
+              className="inline-flex h-8 items-center rounded-md bg-slate-100 p-0.5 shrink-0"
             >
               {isPdfVsPdf && (
                 <button
                   type="button"
                   onClick={() => handleViewModeChange('visual')}
                   aria-pressed={effectiveViewMode === 'visual'}
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`inline-flex h-7 items-center rounded-sm px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     effectiveViewMode === 'visual'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -396,7 +391,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
                 type="button"
                 onClick={() => handleViewModeChange('split')}
                 aria-pressed={effectiveViewMode === 'split'}
-                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex h-7 items-center rounded-sm px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   effectiveViewMode === 'split'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -408,7 +403,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
                 type="button"
                 onClick={() => handleViewModeChange('unified')}
                 aria-pressed={effectiveViewMode === 'unified'}
-                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex h-7 items-center rounded-sm px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   effectiveViewMode === 'unified'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -418,40 +413,74 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
               </button>
             </div>
 
-            {/* Filter Tabs (for structured text/block modes) */}
+            {/* Filter Control (Segmented bar on wide containers; compact select dropdown when narrow) */}
             {effectiveViewMode !== 'visual' && (
-              <div
-                role="group"
-                aria-label="Filter jenis perubahan"
-                className="inline-flex items-center rounded-md bg-slate-100 p-0.5 overflow-x-auto max-w-full"
-              >
-                {FILTER_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => handleFilterChange(opt.id)}
-                    aria-pressed={filter === opt.id}
-                    className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      filter === opt.id
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
+              <>
+                <div
+                  role="group"
+                  aria-label="Filter jenis perubahan"
+                  className={`hidden ${
+                    isPdfVsPdf ? '@min-[960px]:inline-flex' : '@min-[880px]:inline-flex'
+                  } h-8 items-center rounded-md bg-slate-100 p-0.5 shrink-0`}
+                >
+                  {FILTER_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleFilterChange(opt.id)}
+                      aria-pressed={filter === opt.id}
+                      className={`inline-flex h-7 items-center rounded-sm px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        filter === opt.id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div
+                  className={`relative inline-flex ${
+                    isPdfVsPdf ? '@min-[960px]:hidden' : '@min-[880px]:hidden'
+                  } h-8 items-center shrink-0`}
+                >
+                  <Filter
+                    className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-slate-500"
+                    aria-hidden="true"
+                  />
+                  <select
+                    aria-label="Filter jenis perubahan"
+                    value={filter}
+                    onChange={(e) => handleFilterChange(e.target.value as FilterType)}
+                    className="h-8 appearance-none rounded-md border border-slate-200 bg-slate-50 pl-7 pr-6 text-xs font-medium text-slate-800 transition-colors hover:bg-white focus:border-slate-900 focus:bg-white focus:outline-none"
                   >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+                    {FILTER_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    className="pointer-events-none absolute right-1.5 h-3.5 w-3.5 text-slate-500"
+                    aria-hidden="true"
+                  />
+                </div>
+              </>
             )}
           </div>
 
-          {/* Right group: In-Document Search Bar + Swap + Change Stepper */}
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Search Bar with inline match counter & prev/next controls */}
+          {/* Right group: Fluid Search + Compact/Adaptive Utility Actions + Change Stepper */}
+          <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 @min-[960px]:gap-2">
+            {/* Fluid Search Bar with inline match counter & prev/next controls */}
             {effectiveViewMode !== 'visual' && (
-              <div className="flex h-8 items-center rounded-md border border-slate-200 bg-slate-50 focus-within:border-slate-900 focus-within:bg-white">
-              <div className="relative flex items-center">
+              <div
+                className={`flex h-8 min-w-[96px] flex-1 items-center rounded-md border border-slate-200 bg-slate-50 transition-colors focus-within:border-slate-900 focus-within:bg-white ${
+                  trimmedQuery ? 'max-w-[300px]' : 'max-w-[232px]'
+                }`}
+              >
                 <Search
-                  className="pointer-events-none ml-2.5 h-3.5 w-3.5 shrink-0 text-slate-400"
+                  className="pointer-events-none ml-2 h-3.5 w-3.5 shrink-0 text-slate-400"
                   aria-hidden="true"
                 />
                 <input
@@ -471,57 +500,56 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
                       clearSearch();
                     }
                   }}
-                  className="h-full w-36 bg-transparent px-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none sm:w-44"
+                  className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
                 />
-              </div>
 
-              {trimmedQuery && (
-                <div className="flex h-full items-center border-l border-slate-200 pl-1.5 pr-0.5">
-                  <span
-                    data-testid="search-match-counter"
-                    className={`px-1 font-mono text-[11px] tabular-nums whitespace-nowrap ${
-                      totalMatchRows === 0 ? 'text-rose-600' : 'text-slate-600'
-                    }`}
-                  >
-                    {totalMatchRows > 0
-                      ? `${activeSearchMatchIdx + 1}/${totalMatchRows}`
-                      : '0/0'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => jumpToSearchMatch(-1)}
-                    disabled={totalMatchRows === 0}
-                    aria-label="Hasil pencarian sebelumnya"
-                    title="Hasil sebelumnya (Shift+Enter)"
-                    className="flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35"
-                  >
-                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => jumpToSearchMatch(1)}
-                    disabled={totalMatchRows === 0}
-                    aria-label="Hasil pencarian berikutnya"
-                    title="Hasil berikutnya (Enter)"
-                    className="flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35"
-                  >
-                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={clearSearch}
-                    aria-label="Bersihkan pencarian"
-                    title="Bersihkan pencarian (Esc)"
-                    className="flex h-6 w-6 items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              )}
-            </div>
+                {trimmedQuery && (
+                  <div className="flex h-full shrink-0 items-center border-l border-slate-200 pl-1 pr-0.5">
+                    <span
+                      data-testid="search-match-counter"
+                      className={`px-1 font-mono text-[11px] tabular-nums whitespace-nowrap ${
+                        totalMatchRows === 0 ? 'text-rose-600' : 'text-slate-600'
+                      }`}
+                    >
+                      {totalMatchRows > 0
+                        ? `${activeSearchMatchIdx + 1}/${totalMatchRows}`
+                        : '0/0'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => jumpToSearchMatch(-1)}
+                      disabled={totalMatchRows === 0}
+                      aria-label="Hasil pencarian sebelumnya"
+                      title="Hasil sebelumnya (Shift+Enter)"
+                      className="flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35"
+                    >
+                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => jumpToSearchMatch(1)}
+                      disabled={totalMatchRows === 0}
+                      aria-label="Hasil pencarian berikutnya"
+                      title="Hasil berikutnya (Enter)"
+                      className="flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35"
+                    >
+                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearSearch}
+                      aria-label="Bersihkan pencarian"
+                      title="Bersihkan pencarian (Esc)"
+                      className="flex h-6 w-6 items-center justify-center rounded text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
 
-            {/* Sync Scroll Toggle (visible in side-by-side mode on desktop) */}
+            {/* Sync Scroll Toggle (icon-only below 1080px container, icon+label at >= 1080px) */}
             {effectiveViewMode === 'split' && (
               <button
                 type="button"
@@ -533,48 +561,58 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
                     ? 'Gulir sinkron aktif — klik untuk menggulir panel secara terpisah'
                     : 'Gulir sinkron nonaktif — klik untuk menyinkronkan kedua panel'
                 }
-                className={`hidden md:inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`hidden md:inline-flex h-8 items-center justify-center gap-1.5 rounded-md border px-2 @min-[1080px]:px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900 ${
                   syncScroll
                     ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
                 {syncScroll ? (
-                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 ) : (
-                  <Unlink2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Unlink2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 )}
-                <span>Sinkron</span>
+                <span className="hidden @min-[1080px]:inline">Sinkron</span>
               </button>
             )}
 
-            {/* Swap A/B */}
+            {/* Swap A/B (full label in spacious visual mode; icon-only below 1160px in text/split modes) */}
             <button
               type="button"
               onClick={onSwapDocs}
               disabled={recalculating}
               aria-label="Tukar Dokumen A dan B"
               title="Tukar Dokumen A dan B"
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 ${
+                effectiveViewMode === 'visual' ? '@min-[520px]:px-2.5' : '@min-[1160px]:px-2.5'
+              } text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900`}
             >
-              <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden xl:inline">Tukar A/B</span>
+              <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span
+                className={
+                  effectiveViewMode === 'visual'
+                    ? 'hidden @min-[520px]:inline'
+                    : 'hidden @min-[1160px]:inline'
+                }
+              >
+                Tukar A/B
+              </span>
             </button>
 
             {/* Change Stepper */}
             {effectiveViewMode !== 'visual' && (
-              <div className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-white">
+              <div className="inline-flex h-8 shrink-0 items-center rounded-md border border-slate-200 bg-white">
                 <button
                   type="button"
                   onClick={() => jumpToChange(activeChangeIndex - 1)}
                   disabled={totalChanges === 0}
                   aria-label="Perubahan sebelumnya"
                   title="Perubahan sebelumnya (Alt+Atas)"
-                  className="flex h-full items-center px-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+                  className="flex h-full items-center px-1.5 @min-[960px]:px-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
                 >
                   <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
-                <span className="border-x border-slate-200 px-2.5 font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap">
+                <span className="border-x border-slate-200 px-2 @min-[960px]:px-2.5 font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap">
                   {totalChanges > 0 ? `${activeChangeIndex + 1} / ${totalChanges}` : '0 / 0'}
                 </span>
                 <button
@@ -583,7 +621,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
                   disabled={totalChanges === 0}
                   aria-label="Perubahan berikutnya"
                   title="Perubahan berikutnya (Alt+Bawah)"
-                  className="flex h-full items-center px-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+                  className="flex h-full items-center px-1.5 @min-[960px]:px-2 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
                 >
                   <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>

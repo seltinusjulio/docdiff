@@ -560,41 +560,46 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
   return (
     <div
       data-testid="pdf-visual-viewport"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-100/80"
+      className="@container flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-100/80"
     >
-      {/* Visual Page Comparison Sub-Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-slate-50 px-4 py-2">
-        <div className="flex flex-wrap items-center gap-2.5">
+      {/* Visual Page Comparison Sub-Toolbar — single-row container-query adaptive bar */}
+      <div
+        data-testid="pdf-visual-toolbar"
+        className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 @min-[720px]:px-4"
+      >
+        <div className="flex min-w-0 items-center gap-2">
           {/* Sub-mode: Side-by-Side rendered pages vs Pixel Overlay */}
           <div
             role="group"
             aria-label="Tata letak halaman PDF visual"
-            className="inline-flex items-center rounded-md bg-slate-200/70 p-0.5"
+            className="inline-flex h-7 items-center rounded-md bg-slate-200/70 p-0.5 shrink-0"
           >
             <button
               type="button"
               onClick={() => setLayoutMode('side-by-side')}
               aria-pressed={layoutMode === 'side-by-side'}
-              className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex h-6 items-center rounded-sm px-2 @min-[860px]:px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 layoutMode === 'side-by-side'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Halaman Berdampingan
+              <span className="hidden @min-[860px]:inline">Halaman Berdampingan</span>
+              <span className="@min-[860px]:hidden">Berdampingan</span>
             </button>
             <button
               type="button"
               onClick={() => setLayoutMode('overlay')}
               aria-pressed={layoutMode === 'overlay'}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex h-6 items-center gap-1 rounded-sm px-2 @min-[860px]:px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 layoutMode === 'overlay'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Layers className="h-3 w-3" aria-hidden="true" />
-              <span>Overlay Piksel</span>
+              <Layers className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="hidden @min-[860px]:inline">Overlay Piksel</span>
+              <span className="@min-[860px]:hidden">Overlay</span>
             </button>
           </div>
 
@@ -603,35 +608,42 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
               type="button"
               onClick={() => setShowHighlights((v) => !v)}
               aria-pressed={showHighlights}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+              aria-label="Sorot Area Berubah"
+              title={
+                showHighlights
+                  ? 'Sorotan area berubah aktif — klik untuk menyembunyikan'
+                  : 'Sorotan area berubah nonaktif — klik untuk menampilkan'
+              }
+              className={`inline-flex h-7 items-center justify-center gap-1.5 rounded-md border px-2 @min-[940px]:px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 showHighlights
                   ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
                   : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
               }`}
             >
               {showHighlights ? (
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <Eye className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               ) : (
-                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                <EyeOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               )}
-              <span>Sorot Area Berubah</span>
+              <span className="hidden @min-[940px]:inline">Sorot Area Berubah</span>
             </button>
           )}
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-700">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-700 whitespace-nowrap shrink-0">
             <input
               type="checkbox"
               checked={onlyChangedPages}
               onChange={(e) => setOnlyChangedPages(e.target.checked)}
               className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
             />
-            <span>Hanya halaman berubah</span>
+            <span className="hidden @min-[760px]:inline">Hanya halaman berubah</span>
+            <span className="@min-[760px]:hidden">Berubah</span>
           </label>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {/* Legend */}
-          <div className="hidden xl:flex items-center gap-3 text-[11px] text-slate-600 mr-1">
+          <div className="hidden @min-[1120px]:flex items-center gap-3 text-[11px] text-slate-600 mr-1 whitespace-nowrap">
             <span className="inline-flex items-center gap-1">
               <span className="h-2.5 w-2.5 rounded-xs border border-rose-500 bg-rose-500/25" />
               Hapus
@@ -647,7 +659,7 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
           </div>
 
           {/* Zoom Controls */}
-          <div className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-white">
+          <div className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-white shrink-0">
             <button
               type="button"
               onClick={() => setZoomIdx((z) => Math.max(0, z - 1))}
@@ -657,7 +669,7 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
             >
               <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
-            <span className="border-x border-slate-200 px-2 font-mono text-[11px] text-slate-700 tabular-nums">
+            <span className="border-x border-slate-200 px-2 font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap">
               {Math.round(zoom * 100)}%
             </span>
             <button
@@ -672,7 +684,7 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
           </div>
 
           {/* Page Stepper */}
-          <div className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-white">
+          <div className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-white shrink-0">
             <button
               type="button"
               onClick={() => scrollToPage(currentPage - 1)}

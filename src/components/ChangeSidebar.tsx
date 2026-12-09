@@ -75,8 +75,8 @@ export const ChangeSidebar: React.FC<ChangeSidebarProps> = ({
   const sidebarContent = (
     <div className="flex h-full flex-col bg-white">
       {/* Sidebar Header (Mobile close / Desktop collapse) */}
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5">
-        <span className="font-display text-xs font-semibold text-slate-900">
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-slate-200 px-4">
+        <span className="font-display text-xs font-semibold text-slate-900 whitespace-nowrap">
           Ringkasan &amp; Navigasi
         </span>
         <div className="flex items-center gap-1">
@@ -85,7 +85,7 @@ export const ChangeSidebar: React.FC<ChangeSidebarProps> = ({
             onClick={onToggleDesktopCollapse}
             aria-label="Ciutkan panel ringkasan"
             title="Ciutkan panel ringkasan"
-            className="hidden lg:inline-flex rounded-md p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+            className="hidden lg:inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900"
           >
             <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -93,7 +93,7 @@ export const ChangeSidebar: React.FC<ChangeSidebarProps> = ({
             type="button"
             onClick={onCloseMobile}
             aria-label="Tutup panel ringkasan"
-            className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:hidden"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:hidden"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>

@@ -53,6 +53,10 @@ import {
 } from '../utils/docxPrintPagination';
 import { DEFAULT_DOC_PAGE_LAYOUT, WORD_DEFAULT_CELL_MARGIN_PT } from '../engine/docxPrintMeta';
 import { buildDocumentFontStack, resolveHighlightCssColor } from '../utils/fontStyle';
+import {
+  getAdjacentNavigablePage,
+  resolveActiveNavigablePage,
+} from '../utils/pageNavigation';
 
 export interface DocxPrintHandle {
   scrollToRow: (rowId: number) => void;
@@ -1849,10 +1853,28 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
 
     const isDeskReady = Boolean(plan && containerWidth !== null);
 
-    const currentPage =
+    const rawCurrentPage =
       pageCursor.docKey === docKey
         ? Math.min(Math.max(pageCursor.page, 1), Math.max(activeTotalPages, 1))
         : (activeChangedPages[0] ?? 1);
+
+    const navigablePages = useMemo(() => {
+      if (scope === 'changes') return activeChangedPages;
+      return Array.from({ length: activeTotalPages }, (_, i) => i + 1);
+    }, [scope, activeChangedPages, activeTotalPages]);
+
+    const currentPage = useMemo(
+      () => resolveActiveNavigablePage(rawCurrentPage, navigablePages),
+      [rawCurrentPage, navigablePages],
+    );
+    const prevTargetPage = useMemo(
+      () => getAdjacentNavigablePage(currentPage, navigablePages, -1),
+      [currentPage, navigablePages],
+    );
+    const nextTargetPage = useMemo(
+      () => getAdjacentNavigablePage(currentPage, navigablePages, 1),
+      [currentPage, navigablePages],
+    );
 
     const registerNode = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
       if (el) pageNodesRef.current.set(pageNumber, el);
@@ -2148,21 +2170,43 @@ export const DocxPrintDiffViewport = forwardRef<DocxPrintHandle, DocxPrintDiffVi
             <div className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-white shrink-0">
               <button
                 type="button"
-                onClick={() => scrollToPage(currentPage - 1)}
-                disabled={currentPage <= 1}
-                aria-label="Halaman cetak sebelumnya"
+                onClick={() => prevTargetPage !== null && scrollToPage(prevTargetPage)}
+                disabled={!plan || prevTargetPage === null}
+                aria-label={
+                  scope === 'changes' ? 'Halaman berubah sebelumnya' : 'Halaman cetak sebelumnya'
+                }
+                title={
+                  prevTargetPage !== null
+                    ? scope === 'changes'
+                      ? `Halaman berubah sebelumnya (Hal. ${prevTargetPage})`
+                      : `Halaman sebelumnya (Hal. ${prevTargetPage})`
+                    : undefined
+                }
                 className="flex h-full items-center px-1.5 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35"
               >
                 <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               <span className="border-x border-slate-200 px-2.5 font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap">
-                {plan ? `Hal ${currentPage} / ${activeTotalPages}` : 'Menyiapkan…'}
+                {plan
+                  ? currentPage > 0
+                    ? `Hal ${currentPage} / ${activeTotalPages}`
+                    : `0 / ${activeTotalPages}`
+                  : 'Menyiapkan…'}
               </span>
               <button
                 type="button"
-                onClick={() => scrollToPage(currentPage + 1)}
-                disabled={!plan || currentPage >= activeTotalPages}
-                aria-label="Halaman cetak berikutnya"
+                onClick={() => nextTargetPage !== null && scrollToPage(nextTargetPage)}
+                disabled={!plan || nextTargetPage === null}
+                aria-label={
+                  scope === 'changes' ? 'Halaman berubah berikutnya' : 'Halaman cetak berikutnya'
+                }
+                title={
+                  nextTargetPage !== null
+                    ? scope === 'changes'
+                      ? `Halaman berubah berikutnya (Hal. ${nextTargetPage})`
+                      : `Halaman berikutnya (Hal. ${nextTargetPage})`
+                    : undefined
+                }
                 className="flex h-full items-center px-1.5 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35"
               >
                 <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />

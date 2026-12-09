@@ -16,6 +16,11 @@ import {
   LruResourceCache,
   RenderCancelledError,
 } from '../utils/pdfVisualCache';
+import {
+  buildPdfNavigablePages,
+  getAdjacentNavigablePage,
+  resolveActiveNavigablePage,
+} from '../utils/pageNavigation';
 import type { VisualDiffRegion } from '../utils/pdfVisualDiff';
 
 type VisualLayoutMode = 'side-by-side' | 'overlay';
@@ -50,6 +55,9 @@ interface PdfVisualResourcePool {
   summaryCache: Map<number, PageDiffSummary>;
   overlayCache: LruResourceCache<number, RenderedBitmapSnapshot>;
   sheetCache: LruResourceCache<string, RenderedBitmapSnapshot>;
+  startSeek: () => AbortController;
+  abortSeek: () => void;
+  finishSeek: (controller: AbortController) => boolean;
   dispose: () => void;
 }
 
@@ -98,12 +106,35 @@ function createResourcePool(_bytesA: Uint8Array, _bytesB: Uint8Array): PdfVisual
     closeSnapshot,
   );
 
+  let activeSeekController: AbortController | null = null;
+  const abortSeek = () => {
+    activeSeekController?.abort();
+    activeSeekController = null;
+  };
+  const startSeek = (): AbortController => {
+    abortSeek();
+    const controller = new AbortController();
+    activeSeekController = controller;
+    return controller;
+  };
+  const finishSeek = (controller: AbortController): boolean => {
+    if (activeSeekController === controller) {
+      activeSeekController = null;
+      return true;
+    }
+    return false;
+  };
+
   return {
     queue,
     summaryCache,
     overlayCache,
     sheetCache,
+    startSeek,
+    abortSeek,
+    finishSeek,
     dispose: () => {
+      abortSeek();
       queue.clearPending();
       overlayCache.clear();
       sheetCache.clear();
@@ -296,6 +327,75 @@ function extractAnalysisImageData(
   scratch.width = 0;
   scratch.height = 0;
   return { data: imageData.data, width: targetWidth, height: targetHeight };
+}
+
+/**
+ * Lightweight, cancelable single-page visual diff measurement used when
+ * "Hanya halaman berubah" is active so off-screen pages are classified accurately
+ * and page stepper buttons always jump directly to the next/previous changed page.
+ */
+async function measureSinglePageDiff(
+  pdfA: PDFDocumentProxy,
+  pdfB: PDFDocumentProxy,
+  pool: PdfVisualResourcePool,
+  pageNumber: number,
+  signal: AbortSignal,
+): Promise<{ hasDiff: boolean; regions: number }> {
+  const hasA = pageNumber <= pdfA.numPages;
+  const hasB = pageNumber <= pdfB.numPages;
+  if (!hasA || !hasB) {
+    return { hasDiff: true, regions: 1 };
+  }
+
+  const cached = pool.summaryCache.get(pageNumber);
+  if (cached) {
+    return { hasDiff: cached.hasDiff, regions: cached.regions.length };
+  }
+
+  const [resA, resB] = await Promise.all([
+    renderPdfPageCanvas(pdfA, pageNumber, ANALYSIS_SCALE, signal),
+    renderPdfPageCanvas(pdfB, pageNumber, ANALYSIS_SCALE, signal),
+  ]);
+
+  const baseWidth = Math.max(resA.baseWidth, resB.baseWidth, 595);
+  const baseHeight = Math.max(resA.baseHeight, resB.baseHeight, 842);
+
+  const imgA = extractAnalysisImageData(resA.canvas, resA.baseWidth, resA.baseHeight);
+  const imgB = extractAnalysisImageData(resB.canvas, resB.baseWidth, resB.baseHeight);
+
+  resA.canvas.width = 0;
+  resA.canvas.height = 0;
+  resB.canvas.width = 0;
+  resB.canvas.height = 0;
+
+  if (signal.aborted) {
+    throw new RenderCancelledError();
+  }
+
+  const diff = await computePagePixelDiffAsync(
+    imgA.data,
+    imgB.data,
+    imgA.width,
+    imgA.height,
+    imgB.width,
+    imgB.height,
+    { generateOverlayPixels: false },
+  );
+
+  if (signal.aborted) {
+    throw new RenderCancelledError();
+  }
+
+  const summary: PageDiffSummary = {
+    baseWidth,
+    baseHeight,
+    hasDiff: diff.hasDiff,
+    changedPercent: diff.changedPercent,
+    regions: diff.regions,
+  };
+  pool.summaryCache.set(pageNumber, summary);
+
+  return { hasDiff: summary.hasDiff, regions: summary.regions.length };
 }
 
 /**
@@ -917,6 +1017,7 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
     };
   }, [pool]);
 
+  const [isSeekingChangedPage, setIsSeekingChangedPage] = useState(false);
   const pageNodesRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const zoom = ZOOM_STEPS[zoomIdx];
 
@@ -926,16 +1027,19 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
     loadedSession.bytesB === pdfBytesB
       ? loadedSession
       : null;
-  const pdfDocs =
-    activeSession && activeSession.pdfA && activeSession.pdfB
-      ? {
-          pdfA: activeSession.pdfA,
-          pdfB: activeSession.pdfB,
-          totalPages: activeSession.totalPages,
-          defaultPageWidth: activeSession.defaultPageWidth,
-          defaultPageHeight: activeSession.defaultPageHeight,
-        }
-      : null;
+  const pdfDocs = useMemo(
+    () =>
+      activeSession && activeSession.pdfA && activeSession.pdfB
+        ? {
+            pdfA: activeSession.pdfA,
+            pdfB: activeSession.pdfB,
+            totalPages: activeSession.totalPages,
+            defaultPageWidth: activeSession.defaultPageWidth,
+            defaultPageHeight: activeSession.defaultPageHeight,
+          }
+        : null,
+    [activeSession],
+  );
   const loadError = activeSession?.error ?? null;
   const currentPage =
     pageCursor.bytesA === pdfBytesA && pageCursor.bytesB === pdfBytesB ? pageCursor.page : 1;
@@ -1045,18 +1149,10 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
     [pdfBytesA, pdfBytesB],
   );
 
-  const pageNumbers = useMemo(() => {
-    const total = pdfDocs?.totalPages ?? 0;
-    const list: number[] = [];
-    for (let p = 1; p <= total; p++) {
-      if (onlyChangedPages) {
-        const measured = pageDiffMap[p];
-        if (measured && !measured.hasDiff) continue;
-      }
-      list.push(p);
-    }
-    return list;
-  }, [pdfDocs?.totalPages, onlyChangedPages, pageDiffMap]);
+  const pageNumbers = useMemo(
+    () => buildPdfNavigablePages(pdfDocs?.totalPages ?? 0, onlyChangedPages, pageDiffMap),
+    [pdfDocs?.totalPages, onlyChangedPages, pageDiffMap],
+  );
 
   const changedPagesCount = useMemo(
     () => Object.values(pageDiffMap).filter((v) => v.hasDiff).length,
@@ -1066,17 +1162,165 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
 
   const totalPages = pdfDocs?.totalPages ?? 0;
 
+  const effectiveCurrentPage = useMemo(
+    () => resolveActiveNavigablePage(currentPage, pageNumbers),
+    [currentPage, pageNumbers],
+  );
+  const prevTargetPage = useMemo(
+    () => getAdjacentNavigablePage(effectiveCurrentPage, pageNumbers, -1),
+    [effectiveCurrentPage, pageNumbers],
+  );
+  const nextTargetPage = useMemo(
+    () => getAdjacentNavigablePage(effectiveCurrentPage, pageNumbers, 1),
+    [effectiveCurrentPage, pageNumbers],
+  );
+
+  // When "Hanya halaman berubah" is active, quietly scan unmeasured pages in the background
+  // so identical off-screen pages are pruned and the page stepper knows exact changed pages.
+  useEffect(() => {
+    if (!onlyChangedPages || !pdfDocs) return;
+
+    const controller = new AbortController();
+    const { pdfA, pdfB, totalPages: total } = pdfDocs;
+
+    const scanRemaining = async () => {
+      for (let p = 1; p <= total; p++) {
+        if (controller.signal.aborted) return;
+        if (pool.summaryCache.has(p)) {
+          const cached = pool.summaryCache.get(p)!;
+          const hasA = p <= pdfA.numPages;
+          const hasB = p <= pdfB.numPages;
+          handleDiffMeasured(p, !hasA || !hasB || cached.hasDiff, cached.regions.length);
+          continue;
+        }
+        try {
+          const res = await measureSinglePageDiff(pdfA, pdfB, pool, p, controller.signal);
+          if (controller.signal.aborted) return;
+          handleDiffMeasured(p, res.hasDiff, res.regions);
+          // Yield to keep scrolling & UI interactions responsive
+          await new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 0);
+          });
+        } catch (err) {
+          if (controller.signal.aborted || err instanceof RenderCancelledError) return;
+          // Ignore transient per-page errors and keep scanning
+        }
+      }
+    };
+
+    void scanRemaining();
+
+    return () => {
+      controller.abort();
+    };
+  }, [onlyChangedPages, pdfDocs, pool, handleDiffMeasured]);
+
   const scrollToPage = useCallback(
     (targetPage: number) => {
       if (totalPages === 0) return;
       const clamped = Math.min(Math.max(targetPage, 1), totalPages);
       setPageCursor({ bytesA: pdfBytesA, bytesB: pdfBytesB, page: clamped });
-      const node = pageNodesRef.current.get(clamped);
-      if (node && typeof node.scrollIntoView === 'function') {
-        node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const doScroll = () => {
+        const node = pageNodesRef.current.get(clamped);
+        if (node && typeof node.scrollIntoView === 'function') {
+          node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      };
+      if (pageNodesRef.current.has(clamped)) {
+        doScroll();
+      } else {
+        requestAnimationFrame(doScroll);
       }
     },
     [totalPages, pdfBytesA, pdfBytesB],
+  );
+
+  const handleStepPage = useCallback(
+    async (direction: -1 | 1) => {
+      if (!pdfDocs) return;
+      const fallbackTarget = direction === 1 ? nextTargetPage : prevTargetPage;
+      if (fallbackTarget === null) return;
+
+      // Standard sequential mode: jump directly to adjacent page
+      if (!onlyChangedPages) {
+        scrollToPage(fallbackTarget);
+        return;
+      }
+
+      // Changed-pages-only mode: guarantee we land strictly on a page that truly changed,
+      // even if off-screen pages haven't finished background scanning yet.
+      const controller = pool.startSeek();
+      setIsSeekingChangedPage(true);
+
+      try {
+        const startPage = effectiveCurrentPage > 0 ? effectiveCurrentPage : currentPage;
+        for (
+          let p = startPage + direction;
+          p >= 1 && p <= pdfDocs.totalPages;
+          p += direction
+        ) {
+          if (controller.signal.aborted) return;
+          const known = pageDiffMap[p];
+          if (known) {
+            if (known.hasDiff) {
+              scrollToPage(p);
+              return;
+            }
+            continue;
+          }
+
+          const res = await measureSinglePageDiff(
+            pdfDocs.pdfA,
+            pdfDocs.pdfB,
+            pool,
+            p,
+            controller.signal,
+          );
+          if (controller.signal.aborted) return;
+          handleDiffMeasured(p, res.hasDiff, res.regions);
+          if (res.hasDiff) {
+            scrollToPage(p);
+            return;
+          }
+        }
+      } catch (err) {
+        if (!(err instanceof RenderCancelledError) && !controller.signal.aborted) {
+          scrollToPage(fallbackTarget);
+        }
+      } finally {
+        if (pool.finishSeek(controller)) {
+          setIsSeekingChangedPage(false);
+        }
+      }
+    },
+    [
+      pdfDocs,
+      onlyChangedPages,
+      nextTargetPage,
+      prevTargetPage,
+      effectiveCurrentPage,
+      currentPage,
+      pageDiffMap,
+      pool,
+      handleDiffMeasured,
+      scrollToPage,
+    ],
+  );
+
+  const handleToggleOnlyChangedPages = useCallback(
+    (checked: boolean) => {
+      pool.abortSeek();
+      setIsSeekingChangedPage(false);
+      startTransition(() => setOnlyChangedPages(checked));
+      if (checked && pdfDocs) {
+        const nextNavigable = buildPdfNavigablePages(pdfDocs.totalPages, true, pageDiffMap);
+        const snapped = resolveActiveNavigablePage(currentPage, nextNavigable);
+        if (snapped > 0 && snapped !== currentPage) {
+          scrollToPage(snapped);
+        }
+      }
+    },
+    [pool, pdfDocs, pageDiffMap, currentPage, scrollToPage],
   );
 
   return (
@@ -1155,7 +1399,7 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
             <input
               type="checkbox"
               checked={onlyChangedPages}
-              onChange={(e) => startTransition(() => setOnlyChangedPages(e.target.checked))}
+              onChange={(e) => handleToggleOnlyChangedPages(e.target.checked)}
               className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
             />
             <span className="hidden @min-[760px]:inline">Hanya halaman berubah</span>
@@ -1209,21 +1453,39 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
           <div className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-white shrink-0">
             <button
               type="button"
-              onClick={() => scrollToPage(currentPage - 1)}
-              disabled={!pdfDocs || currentPage <= 1}
-              aria-label="Halaman sebelumnya"
+              onClick={() => void handleStepPage(-1)}
+              disabled={!pdfDocs || prevTargetPage === null || isSeekingChangedPage}
+              aria-label={onlyChangedPages ? 'Halaman berubah sebelumnya' : 'Halaman sebelumnya'}
+              title={
+                prevTargetPage !== null
+                  ? onlyChangedPages
+                    ? `Halaman berubah sebelumnya (Hal. ${prevTargetPage})`
+                    : `Halaman sebelumnya (Hal. ${prevTargetPage})`
+                  : undefined
+              }
               className="flex h-full items-center px-1.5 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35"
             >
               <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <span className="border-x border-slate-200 px-2.5 font-mono text-[11px] text-slate-700 tabular-nums whitespace-nowrap">
-              {pdfDocs ? `Hal ${currentPage} / ${pdfDocs.totalPages}` : 'Memuat...'}
+              {pdfDocs
+                ? effectiveCurrentPage > 0
+                  ? `Hal ${effectiveCurrentPage} / ${pdfDocs.totalPages}`
+                  : `0 / ${pdfDocs.totalPages}`
+                : 'Memuat...'}
             </span>
             <button
               type="button"
-              onClick={() => scrollToPage(currentPage + 1)}
-              disabled={!pdfDocs || currentPage >= pdfDocs.totalPages}
-              aria-label="Halaman berikutnya"
+              onClick={() => void handleStepPage(1)}
+              disabled={!pdfDocs || nextTargetPage === null || isSeekingChangedPage}
+              aria-label={onlyChangedPages ? 'Halaman berubah berikutnya' : 'Halaman berikutnya'}
+              title={
+                nextTargetPage !== null
+                  ? onlyChangedPages
+                    ? `Halaman berubah berikutnya (Hal. ${nextTargetPage})`
+                    : `Halaman berikutnya (Hal. ${nextTargetPage})`
+                  : undefined
+              }
               className="flex h-full items-center px-1.5 text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35"
             >
               <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />

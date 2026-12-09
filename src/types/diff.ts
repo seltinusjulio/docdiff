@@ -14,6 +14,10 @@ export interface BlockStyle {
   italic?: boolean;
   underline?: boolean;
   strike?: boolean;
+  allCaps?: boolean;
+  smallCaps?: boolean;
+  vertAlign?: 'superscript' | 'subscript';
+  letterSpacingPt?: number;
   color?: string;
   highlight?: string;
   fontSizePt?: number;
@@ -40,6 +44,30 @@ export interface DocRun {
   style?: BlockStyle;
 }
 
+export interface TabStopDef {
+  posPt: number;
+  align: 'left' | 'center' | 'right' | 'decimal';
+  leader?: 'none' | 'dot' | 'hyphen' | 'underscore';
+}
+
+export interface BorderSideStyle {
+  style: 'none' | 'single' | 'double' | 'dashed' | 'dotted';
+  widthPt: number;
+  color: string;
+}
+
+export interface BoxBorders {
+  top?: BorderSideStyle;
+  right?: BorderSideStyle;
+  bottom?: BorderSideStyle;
+  left?: BorderSideStyle;
+}
+
+export interface TableBorders extends BoxBorders {
+  insideH?: BorderSideStyle;
+  insideV?: BorderSideStyle;
+}
+
 export interface BlockPrintLayout {
   spaceBeforePt?: number;
   spaceAfterPt?: number;
@@ -47,6 +75,8 @@ export interface BlockPrintLayout {
   lineHeightMultiple?: number;
   /** Exact/atLeast line height in pt when lineRule is exact/atLeast */
   lineHeightPt?: number;
+  /** OOXML <w:spacing w:lineRule> ('auto' | 'exact' | 'atLeast') */
+  lineHeightRule?: 'auto' | 'exact' | 'atLeast';
   indentLeftPt?: number;
   indentRightPt?: number;
   /** Positive for first-line indent, negative for hanging indent */
@@ -55,35 +85,101 @@ export interface BlockPrintLayout {
   pageBreakBefore?: boolean;
   /** Soft page break saved by Microsoft Word (<w:lastRenderedPageBreak/>) */
   lastRenderedPageBreak?: boolean;
+  /** True when this block starts a new page-breaking Word section (<w:sectPr>) */
+  sectionBreakBefore?: boolean;
+  /** Zero-based index into DocPageLayout.sections when the document has multiple sections */
+  sectionIndex?: number;
   /** Prevents orphaned headings at page bottom (<w:keepNext/>) */
   keepWithNext?: boolean;
   /** Paragraph background shading color (#RRGGBB) from <w:shd w:fill> */
   shadingColor?: string;
   /** Paragraph bottom border color (#RRGGBB) from <w:pBdr><w:bottom> */
   borderBottomColor?: string;
+  /** Full 4-side OOXML paragraph borders from <w:pBdr> */
+  borders?: BoxBorders;
   /** Rendered Word list marker (e.g. "•", "1.", "a.") resolved from numbering.xml */
   listMarker?: string;
   /** Zero-based list nesting level from <w:ilvl> */
   listLevel?: number;
+  /** Optional list marker font/color/bold style from <w:lvl><w:rPr> */
+  listMarkerStyle?: BlockStyle;
+  /** Separator after list marker from <w:lvl><w:suff> */
+  listSuffix?: 'tab' | 'space' | 'nothing';
+  /** Paragraph tab stops from <w:pPr><w:tabs> (merged with style inheritance) */
+  tabs?: TabStopDef[];
+  /** Document default tab stop interval in pt (word/settings.xml <w:defaultTabStop>, default 36pt) */
+  defaultTabStopPt?: number;
+}
+
+export interface TableCellParagraph {
+  text: string;
+  style?: BlockStyle;
+  runs?: DocRun[];
+  spaceBeforePt?: number;
+  spaceAfterPt?: number;
+  lineHeightMultiple?: number;
+  lineHeightPt?: number;
+  lineHeightRule?: 'auto' | 'exact' | 'atLeast';
+  indentLeftPt?: number;
+  firstLineIndentPt?: number;
+  listMarker?: string;
 }
 
 export interface TablePrintLayout {
   /** Column widths in points from <w:tblGrid><w:gridCol> */
   colWidthsPt?: number[];
+  /** Explicit table width in pt from <w:tblW w:type="dxa"> */
+  tableWidthPt?: number;
+  /** Explicit table width in percentage (0–100) from <w:tblW w:type="pct"> */
+  tableWidthPct?: number;
+  /** Horizontal table alignment on the page from <w:tblPr><w:jc> */
+  align?: 'left' | 'center' | 'right';
+  /** Left table indent in pt from <w:tblInd> */
+  indentLeftPt?: number;
+  /** Default cell padding in pt from <w:tblCellMar> (Word default: 0pt top/bottom, 5.4pt left/right) */
+  cellMarginPt?: { top: number; right: number; bottom: number; left: number };
   /** Whether the table renders visible grid borders */
   hasBorders?: boolean;
   /** Primary table border color (#RRGGBB) */
   borderColor?: string;
+  /** Per-side table borders resolved from <w:tblStyle> + <w:tblBorders> */
+  borders?: TableBorders;
   /** Per-cell background shading (#RRGGBB) from <w:tcPr><w:shd> */
   cellShading?: Array<Array<string | undefined>>;
   /** Per-cell horizontal column span from <w:gridSpan> */
   cellColSpans?: Array<Array<number>>;
+  /** Per-cell vertical row span from <w:vMerge> (>1 = restart span, 0 = merged continuation) */
+  cellRowSpans?: Array<Array<number>>;
+  /** Per-cell border overrides from <w:tcPr><w:tcBorders> */
+  cellBorders?: Array<Array<BoxBorders | undefined>>;
+  /** Per-cell vertical alignment from <w:tcPr><w:vAlign> */
+  cellVAlign?: Array<Array<'top' | 'center' | 'bottom' | undefined>>;
+  /** Per-row height rules from <w:trPr><w:trHeight> */
+  rowHeightsPt?: Array<{ heightPt: number; rule: 'exact' | 'atLeast' } | undefined>;
+  /** Per-row repeating header flag from <w:trPr><w:tblHeader/> */
+  headerRowFlags?: boolean[];
+  /** Preserved multi-paragraph runs and alignment inside each table cell */
+  cellParagraphs?: Array<Array<TableCellParagraph[] | undefined>>;
+}
+
+export interface HeaderFooterParagraph {
+  text: string;
+  align?: 'left' | 'center' | 'right' | 'justify';
+  style?: BlockStyle;
+  runs?: DocRun[];
+  tabs?: TabStopDef[];
+  borderBottom?: BorderSideStyle;
+  borderTop?: BorderSideStyle;
+  hasPageField?: boolean;
+  hasNumPagesField?: boolean;
 }
 
 export interface DocPageHeaderFooter {
   lines: string[];
   align?: 'left' | 'center' | 'right';
   hasPageNumber?: boolean;
+  hasNumPages?: boolean;
+  paragraphs?: HeaderFooterParagraph[];
 }
 
 export interface DocPageLayout {
@@ -100,8 +196,17 @@ export interface DocPageLayout {
   footerDistancePt: number;
   columns?: number;
   columnGapPt?: number;
+  defaultTabStopPt?: number;
+  differentFirstPage?: boolean;
+  evenAndOddHeaders?: boolean;
   header?: DocPageHeaderFooter;
   footer?: DocPageHeaderFooter;
+  firstPageHeader?: DocPageHeaderFooter;
+  firstPageFooter?: DocPageHeaderFooter;
+  evenPageHeader?: DocPageHeaderFooter;
+  evenPageFooter?: DocPageHeaderFooter;
+  /** Per-section page setups when a document has multiple <w:sectPr> blocks */
+  sections?: DocPageLayout[];
 }
 
 export interface DocBlock {

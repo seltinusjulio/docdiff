@@ -8,16 +8,22 @@ import type {
   DocRun,
   EmbeddedFont,
   ParsedDocument,
+  TableCellParagraph,
 } from '../types/diff';
 import {
+  DEFAULT_DOCX_SETTINGS,
   detectParagraphBreaks,
+  detectParagraphSectionBreak,
   DocxNumberingTracker,
   EMPTY_STYLES_PRINT_LAYOUT,
+  estimateEmptyParagraphHeightPt,
   extractDocumentPageLayout,
   extractImageExtentPt,
   extractParagraphPrintLayout,
   extractTablePrintLayout,
+  parseDocxSettings,
   parseStylesPrintLayoutContext,
+  type DocxSettingsContext,
   type StylesPrintLayoutContext,
 } from './docxPrintMeta';
 
@@ -168,6 +174,10 @@ interface StylePatch {
   italic?: boolean;
   underline?: boolean;
   strike?: boolean;
+  allCaps?: boolean;
+  smallCaps?: boolean;
+  vertAlign?: 'superscript' | 'subscript' | null;
+  letterSpacingPt?: number;
   color?: string | null;
   highlight?: string | null;
   fontSizePt?: number;
@@ -313,6 +323,25 @@ function parseAlignProp(xml: string): BlockStyle['align'] | undefined {
   return undefined;
 }
 
+function parseVertAlignProp(xml: string): 'superscript' | 'subscript' | null | undefined {
+  const m = /<w:vertAlign\b[^>]*\bw:val=["']([^"']+)["']/i.exec(xml);
+  if (!m) return undefined;
+  const v = m[1].toLowerCase();
+  if (v === 'superscript') return 'superscript';
+  if (v === 'subscript') return 'subscript';
+  if (v === 'baseline') return null;
+  return undefined;
+}
+
+function parseLetterSpacingProp(xml: string): number | undefined {
+  const m = /<w:spacing\b[^>]*\bw:val=["'](-?\d+)["']/i.exec(xml);
+  if (!m) return undefined;
+  const twips = Number.parseInt(m[1], 10);
+  if (!Number.isFinite(twips)) return undefined;
+  const pt = Math.round((twips / 20) * 100) / 100;
+  return Math.abs(pt) <= 24 ? pt : undefined;
+}
+
 function extractRPrPatch(rPrXml: string, theme: ThemeFonts): StylePatch {
   const patch: StylePatch = {};
   if (!rPrXml) return patch;
@@ -325,6 +354,14 @@ function extractRPrPatch(rPrXml: string, theme: ThemeFonts): StylePatch {
   if (underline !== undefined) patch.underline = underline;
   const strike = parseStrikeProp(rPrXml);
   if (strike !== undefined) patch.strike = strike;
+  const allCaps = parseToggleProp(rPrXml, 'caps');
+  if (allCaps !== undefined) patch.allCaps = allCaps;
+  const smallCaps = parseToggleProp(rPrXml, 'smallCaps');
+  if (smallCaps !== undefined) patch.smallCaps = smallCaps;
+  const vertAlign = parseVertAlignProp(rPrXml);
+  if (vertAlign !== undefined) patch.vertAlign = vertAlign;
+  const letterSpacingPt = parseLetterSpacingProp(rPrXml);
+  if (letterSpacingPt !== undefined) patch.letterSpacingPt = letterSpacingPt;
   const color = parseColorProp(rPrXml);
   if (color !== undefined) patch.color = color;
   const highlight = parseHighlightProp(rPrXml);
@@ -356,6 +393,10 @@ function mergeStylePatches(...patches: Array<StylePatch | undefined>): StylePatc
     if (p.italic !== undefined) out.italic = p.italic;
     if (p.underline !== undefined) out.underline = p.underline;
     if (p.strike !== undefined) out.strike = p.strike;
+    if (p.allCaps !== undefined) out.allCaps = p.allCaps;
+    if (p.smallCaps !== undefined) out.smallCaps = p.smallCaps;
+    if (p.vertAlign !== undefined) out.vertAlign = p.vertAlign;
+    if (p.letterSpacingPt !== undefined) out.letterSpacingPt = p.letterSpacingPt;
     if (p.color !== undefined) out.color = p.color;
     if (p.highlight !== undefined) out.highlight = p.highlight;
     if (p.fontSizePt !== undefined) out.fontSizePt = p.fontSizePt;
@@ -372,6 +413,12 @@ function patchToBlockStyle(patch: StylePatch, includeAlign = false): BlockStyle 
   if (patch.italic === true) style.italic = true;
   if (patch.underline === true) style.underline = true;
   if (patch.strike === true) style.strike = true;
+  if (patch.allCaps === true) style.allCaps = true;
+  if (patch.smallCaps === true) style.smallCaps = true;
+  if (patch.vertAlign) style.vertAlign = patch.vertAlign;
+  if (patch.letterSpacingPt !== undefined && patch.letterSpacingPt !== 0) {
+    style.letterSpacingPt = patch.letterSpacingPt;
+  }
   if (patch.color) style.color = patch.color;
   if (patch.highlight) style.highlight = patch.highlight;
   if (patch.fontSizePt !== undefined) style.fontSizePt = patch.fontSizePt;
@@ -540,7 +587,7 @@ function extractRunStyleFromRPr(
 
 function runStyleSignature(style?: BlockStyle): string {
   if (!style) return '';
-  return `${style.fontFamily ?? ''}|${style.fontSizePt ?? ''}|${style.bold ? 1 : 0}|${style.italic ? 1 : 0}|${style.underline ? 1 : 0}|${style.strike ? 1 : 0}|${style.color ?? ''}|${style.highlight ?? ''}`;
+  return `${style.fontFamily ?? ''}|${style.fontSizePt ?? ''}|${style.bold ? 1 : 0}|${style.italic ? 1 : 0}|${style.underline ? 1 : 0}|${style.strike ? 1 : 0}|${style.allCaps ? 1 : 0}|${style.smallCaps ? 1 : 0}|${style.vertAlign ?? ''}|${style.letterSpacingPt ?? ''}|${style.color ?? ''}|${style.highlight ?? ''}`;
 }
 
 function pickTopWeighted<T>(map: Map<T, number>): T | undefined {
@@ -620,6 +667,8 @@ function extractParagraphStyleAndRuns(
   let italicChars = 0;
   let underlineChars = 0;
   let strikeChars = 0;
+  let allCapsChars = 0;
+  let smallCapsChars = 0;
   let totalVisibleChars = 0;
 
   let runMatch: RegExpExecArray | null;
@@ -648,6 +697,8 @@ function extractParagraphStyleAndRuns(
       if (runStyle?.italic) italicChars += weight;
       if (runStyle?.underline) underlineChars += weight;
       if (runStyle?.strike) strikeChars += weight;
+      if (runStyle?.allCaps) allCapsChars += weight;
+      if (runStyle?.smallCaps) smallCapsChars += weight;
     }
   }
 
@@ -658,6 +709,8 @@ function extractParagraphStyleAndRuns(
   if (italicChars > 0 && italicChars * 2 >= totalVisibleChars) summary.italic = true;
   if (underlineChars > 0 && underlineChars * 2 >= totalVisibleChars) summary.underline = true;
   if (strikeChars > 0 && strikeChars * 2 >= totalVisibleChars) summary.strike = true;
+  if (allCapsChars > 0 && allCapsChars * 2 >= totalVisibleChars) summary.allCaps = true;
+  if (smallCapsChars > 0 && smallCapsChars * 2 >= totalVisibleChars) summary.smallCaps = true;
 
   const dominantColor = pickTopWeighted(colorWeights);
   if (dominantColor) summary.color = dominantColor;
@@ -807,29 +860,63 @@ function detectParagraphKind(pXml: string, fontContext: DocFontContext = EMPTY_F
 function parseTableXml(
   tblXml: string,
   fontContext: DocFontContext = EMPTY_FONT_CONTEXT,
-): { rows: string[][]; cellStyles: Array<Array<BlockStyle | undefined>> } {
+  stylesLayout: StylesPrintLayoutContext = EMPTY_STYLES_PRINT_LAYOUT,
+  numberingTracker: DocxNumberingTracker = new DocxNumberingTracker(),
+): {
+  rows: string[][];
+  cellStyles: Array<Array<BlockStyle | undefined>>;
+  cellParagraphs?: Array<Array<TableCellParagraph[] | undefined>>;
+} {
   const rows: string[][] = [];
   const cellStyles: Array<Array<BlockStyle | undefined>> = [];
+  const cellParagraphs: Array<Array<TableCellParagraph[] | undefined>> = [];
+  let hasRichCellParagraphs = false;
+
   const trRegex = /<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/g;
   let trMatch: RegExpExecArray | null;
   while ((trMatch = trRegex.exec(tblXml)) !== null) {
     const cells: string[] = [];
     const rowCellStyles: Array<BlockStyle | undefined> = [];
+    const rowCellParagraphs: Array<TableCellParagraph[] | undefined> = [];
     const tcRegex = /<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/g;
     let tcMatch: RegExpExecArray | null;
     while ((tcMatch = tcRegex.exec(trMatch[1])) !== null) {
       const pTexts: string[] = [];
+      const richParagraphs: TableCellParagraph[] = [];
       let dominantCellStyle: BlockStyle | undefined;
       let dominantCellWeight = -1;
       const pRegex = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g;
       let pMatch: RegExpExecArray | null;
       while ((pMatch = pRegex.exec(tcMatch[1])) !== null) {
-        const t = extractParagraphText(pMatch[1]);
+        const pInner = pMatch[1];
+        const t = extractParagraphText(pInner);
         if (t) {
           pTexts.push(t);
+          const { style, runs } = extractParagraphStyleAndRuns(pInner, fontContext);
+          const pLayout = extractParagraphPrintLayout(
+            pMatch[0],
+            stylesLayout,
+            numberingTracker,
+          );
+          richParagraphs.push({
+            text: t,
+            ...(style ? { style } : {}),
+            ...(runs ? { runs } : {}),
+            ...(pLayout?.spaceBeforePt !== undefined ? { spaceBeforePt: pLayout.spaceBeforePt } : {}),
+            ...(pLayout?.spaceAfterPt !== undefined ? { spaceAfterPt: pLayout.spaceAfterPt } : {}),
+            ...(pLayout?.lineHeightMultiple !== undefined
+              ? { lineHeightMultiple: pLayout.lineHeightMultiple }
+              : {}),
+            ...(pLayout?.lineHeightPt !== undefined ? { lineHeightPt: pLayout.lineHeightPt } : {}),
+            ...(pLayout?.lineHeightRule !== undefined ? { lineHeightRule: pLayout.lineHeightRule } : {}),
+            ...(pLayout?.indentLeftPt !== undefined ? { indentLeftPt: pLayout.indentLeftPt } : {}),
+            ...(pLayout?.firstLineIndentPt !== undefined
+              ? { firstLineIndentPt: pLayout.firstLineIndentPt }
+              : {}),
+            ...(pLayout?.listMarker ? { listMarker: pLayout.listMarker } : {}),
+          });
           const weight = t.replace(/\s+/g, '').length;
           if (weight > dominantCellWeight) {
-            const { style } = extractParagraphStyleAndRuns(pMatch[1], fontContext);
             if (style) {
               dominantCellStyle = style;
               dominantCellWeight = weight;
@@ -845,13 +932,29 @@ function parseTableXml(
       }
       cells.push(cellText);
       rowCellStyles.push(dominantCellStyle);
+
+      // Attach rich multi-paragraph cell layout whenever cell has >1 paragraph, mixed runs, or list markers
+      const isRich =
+        richParagraphs.length > 1 ||
+        richParagraphs.some((p) => Boolean(p.runs || p.listMarker || p.indentLeftPt));
+      if (isRich) {
+        hasRichCellParagraphs = true;
+        rowCellParagraphs.push(richParagraphs);
+      } else {
+        rowCellParagraphs.push(undefined);
+      }
     }
     if (cells.length > 0) {
       rows.push(cells);
       cellStyles.push(rowCellStyles);
+      cellParagraphs.push(rowCellParagraphs);
     }
   }
-  return { rows, cellStyles };
+  return {
+    rows,
+    cellStyles,
+    ...(hasRichCellParagraphs ? { cellParagraphs } : {}),
+  };
 }
 
 /**
@@ -865,6 +968,7 @@ export function extractBlocksFromDocumentXml(
   fontContext: DocFontContext = EMPTY_FONT_CONTEXT,
   stylesLayout: StylesPrintLayoutContext = EMPTY_STYLES_PRINT_LAYOUT,
   numberingTracker: DocxNumberingTracker = new DocxNumberingTracker(),
+  settings: DocxSettingsContext = DEFAULT_DOCX_SETTINGS,
 ): DocBlock[] {
   const bodyMatch = /<w:body\b[^>]*>([\s\S]*)<\/w:body>/.exec(xml);
   const body = bodyMatch ? bodyMatch[1] : xml;
@@ -876,6 +980,8 @@ export function extractBlocksFromDocumentXml(
   let pendingBreakBefore = false;
   let pendingRenderedBreak = false;
   let pendingSpacerPt = 0;
+  let currentSectionIndex = 0;
+  let pendingSectionBreak = false;
 
   while (pos < len) {
     const nextP = body.indexOf('<w:p', pos);
@@ -920,19 +1026,39 @@ export function extractBlocksFromDocumentXml(
       if (endPos === -1) break;
 
       const tblXml = body.slice(tblPos, endPos);
-      const { rows: tableRows, cellStyles: tableCellStyles } = parseTableXml(tblXml, fontContext);
+      const {
+        rows: tableRows,
+        cellStyles: tableCellStyles,
+        cellParagraphs,
+      } = parseTableXml(tblXml, fontContext, stylesLayout, numberingTracker);
       if (tableRows.length > 0) {
         const flatText = tableRows.map((r) => r.join(' | ')).join('\n');
         if (flatText.trim().length > 0) {
           const hasAnyCellStyle = tableCellStyles.some((row) => row.some(Boolean));
-          const tableLayout = extractTablePrintLayout(tblXml);
+          const extractedTableLayout = extractTablePrintLayout(tblXml, stylesLayout);
+          const tableLayout =
+            extractedTableLayout || cellParagraphs
+              ? {
+                  ...extractedTableLayout,
+                  ...(cellParagraphs ? { cellParagraphs } : {}),
+                }
+              : undefined;
           const tblRenderedBreak = /<w:lastRenderedPageBreak\b/i.test(tblXml);
           const tblPrintLayout =
-            pendingBreakBefore || pendingRenderedBreak || tblRenderedBreak || pendingSpacerPt > 0
+            pendingBreakBefore ||
+            pendingRenderedBreak ||
+            tblRenderedBreak ||
+            pendingSpacerPt > 0 ||
+            pendingSectionBreak ||
+            currentSectionIndex > 0
               ? {
                   ...(pendingBreakBefore ? { pageBreakBefore: true } : {}),
-                  ...(pendingRenderedBreak || tblRenderedBreak ? { lastRenderedPageBreak: true } : {}),
-                  ...(pendingSpacerPt > 0 ? { spaceBeforePt: Math.min(pendingSpacerPt, 72) } : {}),
+                  ...(pendingRenderedBreak || tblRenderedBreak
+                    ? { lastRenderedPageBreak: true }
+                    : {}),
+                  ...(pendingSpacerPt > 0 ? { spaceBeforePt: Math.min(pendingSpacerPt, 360) } : {}),
+                  ...(pendingSectionBreak ? { sectionBreakBefore: true } : {}),
+                  ...(currentSectionIndex > 0 ? { sectionIndex: currentSectionIndex } : {}),
                 }
               : undefined;
           blocks.push({
@@ -947,6 +1073,7 @@ export function extractBlocksFromDocumentXml(
           pendingBreakBefore = false;
           pendingRenderedBreak = false;
           pendingSpacerPt = 0;
+          pendingSectionBreak = false;
         }
       }
       pos = endPos;
@@ -963,6 +1090,7 @@ export function extractBlocksFromDocumentXml(
       const text = extractParagraphText(pXml);
       const image = extractParagraphImage(pXml, rels, archive);
       const { style, runs } = extractParagraphStyleAndRuns(pXml, fontContext);
+      const sectBreak = detectParagraphSectionBreak(pXml);
 
       if (image && !text) {
         const printLayout = extractParagraphPrintLayout(
@@ -971,7 +1099,12 @@ export function extractBlocksFromDocumentXml(
           numberingTracker,
           pendingBreakBefore,
           pendingRenderedBreak,
-          Math.min(pendingSpacerPt, 72),
+          Math.min(pendingSpacerPt, 360),
+          {
+            defaultTabStopPt: settings.defaultTabStopPt,
+            sectionIndex: currentSectionIndex,
+            sectionBreakBefore: pendingSectionBreak,
+          },
         );
         blocks.push({
           id: blockId++,
@@ -984,6 +1117,7 @@ export function extractBlocksFromDocumentXml(
         pendingBreakBefore = false;
         pendingRenderedBreak = false;
         pendingSpacerPt = 0;
+        pendingSectionBreak = false;
       } else if (text.length > 0) {
         const printLayout = extractParagraphPrintLayout(
           pXml,
@@ -991,11 +1125,21 @@ export function extractBlocksFromDocumentXml(
           numberingTracker,
           pendingBreakBefore,
           pendingRenderedBreak,
-          Math.min(pendingSpacerPt, 72),
+          Math.min(pendingSpacerPt, 360),
+          {
+            defaultTabStopPt: settings.defaultTabStopPt,
+            sectionIndex: currentSectionIndex,
+            sectionBreakBefore: pendingSectionBreak,
+            hasTabChars: text.includes('\t'),
+          },
         );
+        let kind = detectParagraphKind(pXml, fontContext);
+        if (kind === 'paragraph' && printLayout?.listMarker) {
+          kind = 'list';
+        }
         blocks.push({
           id: blockId++,
-          kind: detectParagraphKind(pXml, fontContext),
+          kind,
           text,
           style,
           ...(runs ? { runs } : {}),
@@ -1005,16 +1149,35 @@ export function extractBlocksFromDocumentXml(
         pendingBreakBefore = false;
         pendingRenderedBreak = false;
         pendingSpacerPt = 0;
+        pendingSectionBreak = false;
       } else {
-        // Empty spacer paragraph: preserve explicit/rendered page breaks and vertical spacing
+        // Empty spacer paragraph: preserve explicit/rendered page breaks and authentic vertical height
         // onto the next visible block without polluting diff block counts.
         const brks = detectParagraphBreaks(pXml);
-        if (brks.explicitBreak) pendingBreakBefore = true;
+        if (brks.explicitBreak) {
+          pendingBreakBefore = true;
+          pendingSpacerPt = 0;
+        }
         if (brks.renderedBreak) pendingRenderedBreak = true;
-        if (!brks.explicitBreak && blocks.length > 0) {
-          pendingSpacerPt = Math.min(72, pendingSpacerPt + 12);
+        if (!brks.explicitBreak && !sectBreak.hasSectPr && blocks.length > 0) {
+          const emptyH = estimateEmptyParagraphHeightPt(
+            pXml,
+            stylesLayout,
+            fontContext.docDefaultStyle?.fontSizePt ?? 11,
+          );
+          pendingSpacerPt = Math.min(360, pendingSpacerPt + emptyH);
         }
       }
+
+      // In OOXML, <w:pPr><w:sectPr> closes the current section; the next block begins the new section.
+      if (sectBreak.hasSectPr) {
+        currentSectionIndex += 1;
+        if (sectBreak.nextSectionStartsNewPage) {
+          pendingSectionBreak = true;
+          pendingSpacerPt = 0;
+        }
+      }
+
       pos = closeP + 6;
     }
   }
@@ -1222,6 +1385,7 @@ export function parseDocxBuffer(
           lower === 'word/_rels/document.xml.rels' ||
           lower === 'word/styles.xml' ||
           lower === 'word/numbering.xml' ||
+          lower === 'word/settings.xml' ||
           lower === 'word/fonttable.xml' ||
           lower === 'word/_rels/fonttable.xml.rels' ||
           lower === 'docprops/core.xml' ||
@@ -1267,6 +1431,9 @@ export function parseDocxBuffer(
     ? parseStylesPrintLayoutContext(stylesXml)
     : EMPTY_STYLES_PRINT_LAYOUT;
 
+  const settingsBytes = lookupArchiveEntry(archive, 'word/settings.xml');
+  const settings = parseDocxSettings(settingsBytes ? strFromU8(settingsBytes) : undefined);
+
   const numberingBytes = lookupArchiveEntry(archive, 'word/numbering.xml');
   const numberingXml = numberingBytes ? strFromU8(numberingBytes) : undefined;
   const numberingTracker = new DocxNumberingTracker(numberingXml);
@@ -1290,8 +1457,9 @@ export function parseDocxBuffer(
     fontContext,
     stylesLayout,
     numberingTracker,
+    settings,
   );
-  const pageLayout = extractDocumentPageLayout(docXml, rels, archive);
+  const pageLayout = extractDocumentPageLayout(docXml, rels, archive, settings);
 
   let metadata: DocMetadata = {};
   const coreXmlBytes = lookupArchiveEntry(archive, 'docProps/core.xml');

@@ -31,11 +31,30 @@ export function buildEmbeddedFontFamilyAlias(cleanFontFamily: string): string {
   return `${EMBEDDED_FONT_PREFIX}${cleanFontFamily.toLowerCase()}`;
 }
 
+const METRIC_EQUIVALENT_FALLBACKS: Record<string, string> = {
+  calibri: '"Carlito", "Liberation Sans", "Segoe UI"',
+  'calibri light': '"Carlito", "Liberation Sans", "Segoe UI Light"',
+  cambria: '"Caladea", "Liberation Serif", Georgia',
+  'cambria math': '"Caladea", "Liberation Serif", Georgia',
+  arial: '"Liberation Sans", "Arimo", "Helvetica Neue", Helvetica',
+  'arial narrow': '"Liberation Sans Narrow", "Arial Narrow"',
+  'times new roman': '"Liberation Serif", "Tinos", "Times"',
+  'courier new': '"Liberation Mono", "Cousine", "Courier"',
+  georgia: '"Gelasio", "Liberation Serif"',
+  garamond: '"EB Garamond", "Liberation Serif"',
+  consolas: '"Inconsolata", "Liberation Mono", "Courier New"',
+  verdana: '"DejaVu Sans", "Liberation Sans"',
+  tahoma: '"Liberation Sans", "DejaVu Sans"',
+  aptos: '"Carlito", "Liberation Sans", "Inter", "Segoe UI"',
+  'aptos display': '"Carlito", "Liberation Sans", "Inter", "Segoe UI"',
+};
+
 /**
  * Sanitizes an OOXML font family name and builds a safe CSS font-family stack:
  * 1. Exact local font family name (uses full native OS font if installed)
  * 2. Embedded DOCX font alias (uses extracted .odttf/.ttf if not installed locally)
- * 3. Matching generic fallback (serif, monospace, or sans-serif)
+ * 3. Metric-compatible open-source equivalent (e.g. Carlito for Calibri, Liberation Serif for Times New Roman)
+ * 4. Matching generic fallback (serif, monospace, or sans-serif)
  */
 export function buildDocumentFontStack(rawFontFamily?: string): string | undefined {
   const cleaned = sanitizeFontFamilyName(rawFontFamily);
@@ -43,14 +62,16 @@ export function buildDocumentFontStack(rawFontFamily?: string): string | undefin
 
   const localQuoted = `"${cleaned}"`;
   const embeddedQuoted = `"${buildEmbeddedFontFamilyAlias(cleaned)}"`;
+  const metricFallback = METRIC_EQUIVALENT_FALLBACKS[cleaned.toLowerCase()];
+  const middle = metricFallback ? `, ${metricFallback}` : '';
 
   if (MONO_HINTS.test(cleaned)) {
-    return `${localQuoted}, ${embeddedQuoted}, ui-monospace, "Courier New", monospace`;
+    return `${localQuoted}, ${embeddedQuoted}${middle}, ui-monospace, "Courier New", monospace`;
   }
   if (SERIF_HINTS.test(cleaned)) {
-    return `${localQuoted}, ${embeddedQuoted}, Georgia, "Times New Roman", serif`;
+    return `${localQuoted}, ${embeddedQuoted}${middle}, Georgia, "Times New Roman", serif`;
   }
-  return `${localQuoted}, ${embeddedQuoted}, var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  return `${localQuoted}, ${embeddedQuoted}${middle}, var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
 }
 
 /**

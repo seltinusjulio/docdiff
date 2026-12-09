@@ -8,18 +8,18 @@ import {
   computeClampedFontSizePx,
 } from './fontStyle';
 
-test('buildDocumentFontStack prioritizes local font, then embedded fallback alias, then generic family', () => {
+test('buildDocumentFontStack prioritizes local font, then embedded fallback alias, then metric-compatible & generic family', () => {
   assert.equal(
     buildDocumentFontStack('Times New Roman'),
-    '"Times New Roman", "__docdiff_embed_times new roman", Georgia, "Times New Roman", serif',
+    '"Times New Roman", "__docdiff_embed_times new roman", "Liberation Serif", "Tinos", "Times", Georgia, "Times New Roman", serif',
   );
   assert.equal(
     buildDocumentFontStack('Courier New'),
-    '"Courier New", "__docdiff_embed_courier new", ui-monospace, "Courier New", monospace',
+    '"Courier New", "__docdiff_embed_courier new", "Liberation Mono", "Cousine", "Courier", ui-monospace, "Courier New", monospace',
   );
   assert.ok(
     buildDocumentFontStack('Calibri')?.startsWith(
-      '"Calibri", "__docdiff_embed_calibri", var(--font-sans)',
+      '"Calibri", "__docdiff_embed_calibri", "Carlito", "Liberation Sans"',
     ),
   );
   assert.equal(

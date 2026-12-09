@@ -129,3 +129,107 @@ test('paginateDocxForPrint paginates 2,000-block document quickly and isolates o
   const renderedPages = visibleInChangesMode.filter((it) => it.kind === 'page');
   assert.equal(renderedPages.length, 2);
 });
+
+test('projectDiffSpansOntoRuns preserves per-run formatting on modified paragraphs across A, B, and unified views', async () => {
+  const { projectDiffSpansOntoRuns, resolveTabbedLineSegments, resolveBlockSpacingPt } = await import(
+    './docxPrintPagination'
+  );
+
+  const oldRuns = [
+    { text: 'Pasal 1: ', style: { bold: true, color: '#1E293B' } },
+    { text: 'Nilai kontrak Rp 100 juta.', style: { fontFamily: 'Times New Roman' } },
+  ];
+  const newRuns = [
+    { text: 'Pasal 1: ', style: { bold: true, color: '#1E293B' } },
+    { text: 'Nilai kontrak Rp 150 juta.', style: { fontFamily: 'Times New Roman' } },
+  ];
+  const unifiedSpans = [
+    { type: 'equal' as const, text: 'Pasal 1: Nilai kontrak Rp ' },
+    { type: 'delete' as const, text: '100' },
+    { type: 'insert' as const, text: '150' },
+    { type: 'equal' as const, text: ' juta.' },
+  ];
+
+  const projectedUnified = projectDiffSpansOntoRuns(unifiedSpans, 'unified', oldRuns, newRuns);
+  assert.equal(projectedUnified[0].text, 'Pasal 1: ');
+  assert.equal(projectedUnified[0].style?.bold, true);
+  assert.equal(projectedUnified[1].text, 'Nilai kontrak Rp ');
+  assert.equal(projectedUnified[1].style?.fontFamily, 'Times New Roman');
+  assert.equal(projectedUnified[2].type, 'delete');
+  assert.equal(projectedUnified[2].text, '100');
+  assert.equal(projectedUnified[2].style?.fontFamily, 'Times New Roman');
+  assert.equal(projectedUnified[3].type, 'insert');
+  assert.equal(projectedUnified[3].text, '150');
+  assert.equal(projectedUnified[3].style?.fontFamily, 'Times New Roman');
+
+  // Right-aligned tab stop with dot leader resolves cleanly
+  const segments = resolveTabbedLineSegments(
+    [{ type: 'equal', text: 'Bab 1 Pendahuluan\t14' }],
+    [{ posPt: 450, align: 'right', leader: 'dot' }],
+    36,
+    11,
+  );
+  assert.equal(segments.length, 2);
+  assert.equal(segments[1].tabStop?.align, 'right');
+  assert.equal(segments[1].tabStop?.leader, 'dot');
+  assert.equal(segments[1].spans[0].text, '14');
+
+  // Explicit 0pt spacing and exact lineHeight are never overridden by defaults
+  const sp = resolveBlockSpacingPt({
+    id: 0,
+    kind: 'heading1',
+    text: 'Judul Rapat',
+    style: { fontSizePt: 14 },
+    printLayout: { spaceBeforePt: 0, spaceAfterPt: 0, lineHeightPt: 16, lineHeightRule: 'exact' },
+  });
+  assert.equal(sp.beforePt, 0);
+  assert.equal(sp.afterPt, 0);
+  assert.equal(sp.lineHeightPt, 16);
+});
+
+test('paginateDocxForPrint applies per-section portrait and landscape layouts cleanly', () => {
+  const portraitLayout = { ...DEFAULT_DOC_PAGE_LAYOUT };
+  const landscapeLayout = {
+    ...DEFAULT_DOC_PAGE_LAYOUT,
+    widthPt: 841.9,
+    heightPt: 595.3,
+    orientation: 'landscape' as const,
+  };
+  const multiLayout = {
+    ...portraitLayout,
+    sections: [portraitLayout, landscapeLayout],
+  };
+
+  const blocks: DocBlock[] = [
+    { id: 0, kind: 'heading1', text: 'Halaman Potret', printLayout: { sectionIndex: 0 } },
+    {
+      id: 1,
+      kind: 'heading1',
+      text: 'Lampiran Lanskap',
+      printLayout: { sectionIndex: 1, sectionBreakBefore: true },
+    },
+  ];
+  const docA = { ...makeDoc(blocks, 'ms-a.docx'), pageLayout: multiLayout };
+  const docB = {
+    ...makeDoc(
+      blocks.map((b) => (b.id === 1 ? { ...b, text: 'Lampiran Lanskap Revisi' } : b)),
+      'ms-b.docx',
+    ),
+    pageLayout: multiLayout,
+  };
+  const diff = computeDocumentDiff(docA.blocks, docB.blocks, {
+    mode: 'full',
+    ignoreWhitespace: false,
+    ignoreCase: false,
+    ignoreSoftHyphen: false,
+  });
+
+  const plan = paginateDocxForPrint(docA, docB, diff);
+  assert.equal(plan.totalPages, 2);
+  assert.equal(plan.pagePairs[0].pageB?.layout.orientation, 'portrait');
+  assert.equal(plan.pagePairs[0].pageB?.sectionPageNumber, 1);
+  assert.equal(plan.pagePairs[1].pageB?.layout.orientation, 'landscape');
+  assert.equal(plan.pagePairs[1].pageB?.sectionPageNumber, 1);
+  assert.deepEqual(plan.changedPageNumbers, [2]);
+});
+

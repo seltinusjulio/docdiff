@@ -23,27 +23,36 @@ import {
 } from 'lucide-react';
 import type {
   BlockStyle,
+  BorderSideStyle,
+  BoxBorders,
   CompareMode,
   DiffResult,
   DiffRow,
   DocBlock,
+  DocPageHeaderFooter,
   DocPageLayout,
   ParsedDocument,
+  TableBorders,
   TableCellDiff,
+  TableCellParagraph,
+  TabStopDef,
   WordSpan,
 } from '../types/diff';
 import {
   buildVisiblePrintItems,
   paginateDocxForPrint,
+  projectDiffSpansOntoRuns,
   resolveBlockFontSizePt,
   resolveBlockSpacingPt,
+  resolveTabbedLineSegments,
   type DocxPrintPlan,
   type PrintPage,
   type PrintPagePair,
+  type StyledWordSpan,
   type UnifiedPrintPage,
 } from '../utils/docxPrintPagination';
-import { DEFAULT_DOC_PAGE_LAYOUT } from '../engine/docxPrintMeta';
-import { buildDocumentFontStack } from '../utils/fontStyle';
+import { DEFAULT_DOC_PAGE_LAYOUT, WORD_DEFAULT_CELL_MARGIN_PT } from '../engine/docxPrintMeta';
+import { buildDocumentFontStack, resolveHighlightCssColor } from '../utils/fontStyle';
 
 export interface DocxPrintHandle {
   scrollToRow: (rowId: number) => void;
@@ -64,10 +73,25 @@ interface DocxPrintDiffViewportProps {
 /** Standard CSS print conversion: 96 CSS px per inch / 72 typographic pt per inch */
 const PT_TO_PX = 96 / 72;
 const ZOOM_PRESETS = [0.55, 0.7, 0.85, 1.0, 1.2] as const;
-const DEFAULT_WORD_FONT = '"Calibri", "Segoe UI", "Liberation Sans", var(--font-sans), sans-serif';
+const DEFAULT_WORD_FONT = '"Calibri", "Carlito", "Liberation Sans", "Segoe UI", var(--font-sans), sans-serif';
 
 function resolveWordFontFamily(family?: string): string {
   return buildDocumentFontStack(family) ?? DEFAULT_WORD_FONT;
+}
+
+function borderSideToCss(side?: BorderSideStyle): string | undefined {
+  if (!side) return undefined;
+  if (side.style === 'none' || side.widthPt <= 0) return 'none';
+  const cssStyle =
+    side.style === 'double'
+      ? 'double'
+      : side.style === 'dotted'
+        ? 'dotted'
+        : side.style === 'dashed'
+          ? 'dashed'
+          : 'solid';
+  const width = side.style === 'double' ? Math.max(1.5, side.widthPt * 2) : side.widthPt;
+  return `${width}pt ${cssStyle} ${side.color}`;
 }
 
 function resolveTextCss(style?: BlockStyle): React.CSSProperties {
@@ -76,15 +100,272 @@ function resolveTextCss(style?: BlockStyle): React.CSSProperties {
   if (style.underline) decorations.push('underline');
   if (style.strike) decorations.push('line-through');
 
+  const hlBg = style.highlight ? resolveHighlightCssColor(style.highlight) : undefined;
+  const isVert = style.vertAlign === 'superscript' || style.vertAlign === 'subscript';
+
   return {
     fontFamily: style.fontFamily ? resolveWordFontFamily(style.fontFamily) : undefined,
-    fontSize: style.fontSizePt ? `${style.fontSizePt}pt` : undefined,
+    fontSize: isVert
+      ? style.fontSizePt
+        ? `${Math.round(style.fontSizePt * 0.68 * 10) / 10}pt`
+        : '0.68em'
+      : style.fontSizePt
+        ? `${style.fontSizePt}pt`
+        : undefined,
     fontWeight: style.bold ? 700 : undefined,
     fontStyle: style.italic ? 'italic' : undefined,
     textDecoration: decorations.length > 0 ? decorations.join(' ') : undefined,
+    textTransform: style.allCaps ? 'uppercase' : undefined,
+    fontVariant: style.smallCaps ? 'small-caps' : undefined,
+    verticalAlign:
+      style.vertAlign === 'superscript'
+        ? 'super'
+        : style.vertAlign === 'subscript'
+          ? 'sub'
+          : undefined,
+    lineHeight: isVert ? 0 : undefined,
+    letterSpacing:
+      style.letterSpacingPt !== undefined && style.letterSpacingPt !== 0
+        ? `${style.letterSpacingPt}pt`
+        : undefined,
     color: style.color ?? undefined,
-    backgroundColor: style.highlight ?? undefined,
+    backgroundColor: hlBg,
   };
+}
+
+function renderSingleStyledSpan(
+  span: StyledWordSpan,
+  key: string | number,
+  side: 'A' | 'B' | 'unified',
+  showHighlights: boolean,
+): React.ReactNode {
+  const runCss = span.style ? resolveTextCss(span.style) : undefined;
+
+  if (span.type === 'equal') {
+    return runCss && Object.keys(runCss).length > 0 ? (
+      <span key={key} style={runCss}>
+        {span.text}
+      </span>
+    ) : (
+      <React.Fragment key={key}>{span.text}</React.Fragment>
+    );
+  }
+  if (span.type === 'delete') {
+    if (side === 'B') return null;
+    if (!showHighlights) {
+      if (side === 'unified') return null;
+      return runCss && Object.keys(runCss).length > 0 ? (
+        <span key={key} style={runCss}>
+          {span.text}
+        </span>
+      ) : (
+        <React.Fragment key={key}>{span.text}</React.Fragment>
+      );
+    }
+    return (
+      <del
+        key={key}
+        style={runCss}
+        className="rounded-[2px] bg-rose-100/85 px-[1px] text-rose-900 line-through decoration-rose-600 decoration-[1.25px]"
+      >
+        {span.text}
+      </del>
+    );
+  }
+  // insert
+  if (side === 'A') return null;
+  if (!showHighlights) {
+    return runCss && Object.keys(runCss).length > 0 ? (
+      <span key={key} style={runCss}>
+        {span.text}
+      </span>
+    ) : (
+      <React.Fragment key={key}>{span.text}</React.Fragment>
+    );
+  }
+  return (
+    <ins
+      key={key}
+      style={runCss}
+      className="rounded-[2px] bg-emerald-100/85 px-[1px] text-emerald-950 underline decoration-emerald-600 decoration-[1.5px] underline-offset-2"
+    >
+      {span.text}
+    </ins>
+  );
+}
+
+function splitStyledSpansIntoLines(spans: ReadonlyArray<StyledWordSpan>): StyledWordSpan[][] {
+  const lines: StyledWordSpan[][] = [[]];
+  for (const sp of spans) {
+    if (!sp.text.includes('\n')) {
+      lines[lines.length - 1].push(sp);
+      continue;
+    }
+    const parts = sp.text.split('\n');
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i].length > 0) {
+        lines[lines.length - 1].push({
+          type: sp.type,
+          text: parts[i],
+          ...(sp.style ? { style: sp.style } : {}),
+        });
+      }
+      if (i < parts.length - 1) {
+        lines.push([]);
+      }
+    }
+  }
+  return lines;
+}
+
+function renderLeaderFill(leader?: TabStopDef['leader']): React.ReactNode {
+  if (!leader || leader === 'none') {
+    return <span className="flex-1 min-w-[6pt]" aria-hidden="true" />;
+  }
+  const borderStyle =
+    leader === 'dot' ? 'dotted' : leader === 'hyphen' ? 'dashed' : 'solid';
+  return (
+    <span
+      aria-hidden="true"
+      className="mx-[3pt] flex-1 min-w-[8pt]"
+      style={{
+        borderBottom: `0.75pt ${borderStyle} currentColor`,
+        opacity: leader === 'underscore' ? 0.8 : 0.55,
+        transform: 'translateY(-2pt)',
+      }}
+    />
+  );
+}
+
+/**
+ * Renders styled spans with authentic Word tab-stop geometry (`<w:tabs>` & `<w:defaultTabStop>`),
+ * supporting left/center/right alignment and dot/hyphen/underscore tab leaders.
+ */
+function renderStyledSpansWithTabs(
+  spans: ReadonlyArray<StyledWordSpan>,
+  side: 'A' | 'B' | 'unified',
+  showHighlights: boolean,
+  tabs?: ReadonlyArray<TabStopDef>,
+  defaultTabStopPt = 36,
+  baseFontSizePt = 11,
+): React.ReactNode {
+  const hasAnyTab = spans.some((s) => s.text.includes('\t'));
+  if (!hasAnyTab) {
+    return spans.map((sp, idx) => renderSingleStyledSpan(sp, idx, side, showHighlights));
+  }
+
+  const lines = splitStyledSpansIntoLines(spans);
+  return lines.map((lineSpans, lineIdx) => {
+    const lineHasTab = lineSpans.some((s) => s.text.includes('\t'));
+    if (!lineHasTab) {
+      return (
+        <React.Fragment key={lineIdx}>
+          {lineIdx > 0 && <br />}
+          {lineSpans.map((sp, idx) => renderSingleStyledSpan(sp, `${lineIdx}-${idx}`, side, showHighlights))}
+        </React.Fragment>
+      );
+    }
+
+    const segments = resolveTabbedLineSegments(lineSpans, tabs, defaultTabStopPt, baseFontSizePt);
+    const hasRightOrLeader = segments.some(
+      (seg) =>
+        seg.tabStop &&
+        (seg.tabStop.align === 'right' ||
+          seg.tabStop.align === 'center' ||
+          (seg.tabStop.leader && seg.tabStop.leader !== 'none')),
+    );
+
+    if (hasRightOrLeader) {
+      return (
+        <span
+          key={lineIdx}
+          className="flex w-full items-baseline"
+          style={{ minWidth: 0 }}
+        >
+          {segments.map((seg, sIdx) => {
+            const content = seg.spans.map((sp, spIdx) =>
+              renderSingleStyledSpan(sp, `${lineIdx}-${sIdx}-${spIdx}`, side, showHighlights),
+            );
+            if (sIdx === 0) {
+              return (
+                <span key={sIdx} className="shrink-0">
+                  {content}
+                </span>
+              );
+            }
+            const stop = seg.tabStop!;
+            if (stop.align === 'right' || (stop.leader && stop.leader !== 'none')) {
+              return (
+                <React.Fragment key={sIdx}>
+                  {renderLeaderFill(stop.leader)}
+                  <span className="shrink-0 whitespace-pre">{content}</span>
+                </React.Fragment>
+              );
+            }
+            if (stop.align === 'center') {
+              return (
+                <React.Fragment key={sIdx}>
+                  <span className="flex-1 min-w-[6pt]" aria-hidden="true" />
+                  <span className="shrink-0 whitespace-pre text-center">{content}</span>
+                  <span className="flex-1 min-w-[6pt]" aria-hidden="true" />
+                </React.Fragment>
+              );
+            }
+            return (
+              <span
+                key={sIdx}
+                className="shrink-0 whitespace-pre"
+                style={{ paddingLeft: `${Math.max(6, Math.min(stop.posPt * 0.25, 28))}pt` }}
+              >
+                {content}
+              </span>
+            );
+          })}
+        </span>
+      );
+    }
+
+    // Standard left-tabbed columns (e.g., "Nama\t: Budi Santoso" or indented tabular text)
+    return (
+      <span key={lineIdx} className={lines.length > 1 ? 'block' : undefined}>
+        {segments.map((seg, sIdx) => {
+          const content = seg.spans.map((sp, spIdx) =>
+            renderSingleStyledSpan(sp, `${lineIdx}-${sIdx}-${spIdx}`, side, showHighlights),
+          );
+          if (sIdx === 0) {
+            const nextStopPt = segments[1]?.tabStop?.posPt;
+            return (
+              <span
+                key={sIdx}
+                style={
+                  nextStopPt && nextStopPt > 0
+                    ? { display: 'inline-block', minWidth: `${nextStopPt}pt` }
+                    : undefined
+                }
+              >
+                {content}
+              </span>
+            );
+          }
+          const prevPos = segments[sIdx].tabStop?.posPt ?? 0;
+          const nextPos = segments[sIdx + 1]?.tabStop?.posPt;
+          const slotW = nextPos && nextPos > prevPos ? nextPos - prevPos : undefined;
+          return (
+            <span
+              key={sIdx}
+              style={
+                slotW
+                  ? { display: 'inline-block', minWidth: `${slotW}pt` }
+                  : undefined
+              }
+            >
+              {content}
+            </span>
+          );
+        })}
+      </span>
+    );
+  });
 }
 
 function renderInlineWordSpans(
@@ -92,60 +373,111 @@ function renderInlineWordSpans(
   side: 'A' | 'B' | 'unified',
   showHighlights: boolean,
 ): React.ReactNode {
-  return spans.map((span, idx) => {
-    if (span.type === 'equal') {
-      return <React.Fragment key={idx}>{span.text}</React.Fragment>;
-    }
-    if (span.type === 'delete') {
-      if (side === 'B') return null;
-      if (!showHighlights) {
-        return side === 'unified' ? null : <React.Fragment key={idx}>{span.text}</React.Fragment>;
-      }
-      return (
-        <del
-          key={idx}
-          className="rounded-[2px] bg-rose-100/85 px-[1px] text-rose-900 line-through decoration-rose-600 decoration-[1.25px]"
-        >
-          {span.text}
-        </del>
-      );
-    }
-    // insert
-    if (side === 'A') return null;
-    if (!showHighlights) {
-      return <React.Fragment key={idx}>{span.text}</React.Fragment>;
-    }
-    return (
-      <ins
-        key={idx}
-        className="rounded-[2px] bg-emerald-100/85 px-[1px] text-emerald-950 underline decoration-emerald-600 decoration-[1.5px] underline-offset-2"
-      >
-        {span.text}
-      </ins>
-    );
-  });
+  const styled: StyledWordSpan[] = spans.map((s) => ({ type: s.type, text: s.text }));
+  return styled.map((sp, idx) => renderSingleStyledSpan(sp, idx, side, showHighlights));
 }
 
-function renderPlainBlockRuns(block: DocBlock): React.ReactNode {
+function blockToPlainStyledSpans(block: DocBlock): StyledWordSpan[] {
   if (block.runs && block.runs.length > 0) {
-    return block.runs.map((run, idx) => (
-      <span key={idx} style={resolveTextCss(run.style)}>
-        {run.text}
-      </span>
-    ));
+    return block.runs.map((run) => ({
+      type: 'equal' as const,
+      text: run.text,
+      ...(run.style ? { style: run.style } : {}),
+    }));
   }
-  return block.text;
+  return [{ type: 'equal', text: block.text }];
+}
+
+function isCellUsingRichParagraphs(
+  cell: TableCellDiff | undefined,
+  richParagraphs: TableCellParagraph[] | undefined,
+  showHighlights: boolean,
+): boolean {
+  if (!richParagraphs || richParagraphs.length === 0) return false;
+  const hasDiffMarkup =
+    showHighlights &&
+    cell &&
+    (cell.type === 'modify' || cell.type === 'delete' || cell.type === 'insert');
+  return !hasDiffMarkup;
+}
+
+function renderCellParagraphs(
+  paragraphs: TableCellParagraph[],
+  fallbackFontSizePt: number,
+): React.ReactNode {
+  return paragraphs.map((p, pIdx) => {
+    const pFontPt = p.style?.fontSizePt ?? fallbackFontSizePt;
+    const pLineH =
+      p.lineHeightPt !== undefined
+        ? p.lineHeightRule === 'exact'
+          ? p.lineHeightPt
+          : Math.max(pFontPt * 1.15, p.lineHeightPt)
+        : pFontPt * (p.lineHeightMultiple ?? 1.08) * 1.15;
+
+    const hasRuns = Boolean(p.runs && p.runs.length > 0);
+    // When explicit runs are present, each run carries its own resolved rPr (bold/italic/underline/color),
+    // so only apply box/font-fallback/alignment on the paragraph wrapper to prevent sibling run bleed.
+    const pStyle: React.CSSProperties = {
+      ...(hasRuns
+        ? {
+            fontFamily: p.style?.fontFamily ? resolveWordFontFamily(p.style.fontFamily) : undefined,
+            fontSize: p.style?.fontSizePt ? `${p.style.fontSizePt}pt` : undefined,
+          }
+        : resolveTextCss(p.style)),
+      textAlign: p.style?.align,
+      lineHeight: `${Math.round(pLineH * 10) / 10}pt`,
+      marginTop: pIdx === 0 ? 0 : `${p.spaceBeforePt ?? 0}pt`,
+      marginBottom: pIdx === paragraphs.length - 1 ? 0 : `${p.spaceAfterPt ?? 2}pt`,
+      paddingLeft: p.indentLeftPt ? `${p.indentLeftPt}pt` : undefined,
+      textIndent: !p.listMarker && p.firstLineIndentPt ? `${p.firstLineIndentPt}pt` : undefined,
+    };
+
+    const content = hasRuns
+      ? p.runs!.map((run, rIdx) => (
+          <span key={rIdx} style={resolveTextCss(run.style)}>
+            {run.text}
+          </span>
+        ))
+      : p.text;
+
+    if (p.listMarker) {
+      return (
+        <div key={pIdx} className="flex items-start gap-[4pt]" style={pStyle}>
+          <span className="shrink-0 select-none">{p.listMarker}</span>
+          <span className="min-w-0 flex-1">{content}</span>
+        </div>
+      );
+    }
+
+    return (
+      <div key={pIdx} style={pStyle}>
+        {content}
+      </div>
+    );
+  });
 }
 
 function renderTableCellContent(
   cell: TableCellDiff | undefined,
   fallbackText: string,
+  richParagraphs: TableCellParagraph[] | undefined,
+  fallbackFontSizePt: number,
   side: 'A' | 'B' | 'unified',
   showHighlights: boolean,
 ): React.ReactNode {
-  if (!cell || !showHighlights) {
+  if (isCellUsingRichParagraphs(cell, richParagraphs, showHighlights)) {
+    return renderCellParagraphs(richParagraphs!, fallbackFontSizePt);
+  }
+
+  const hasDiffMarkup =
+    showHighlights &&
+    cell &&
+    (cell.type === 'modify' || cell.type === 'delete' || cell.type === 'insert');
+
+  if (!hasDiffMarkup) {
     return fallbackText;
   }
+
   if (side === 'A' && cell.oldSpans && cell.oldSpans.length > 0) {
     return renderInlineWordSpans(cell.oldSpans, 'A', true);
   }
@@ -169,7 +501,116 @@ function renderTableCellContent(
       </ins>
     );
   }
+  if (richParagraphs && richParagraphs.length > 0) {
+    return renderCellParagraphs(richParagraphs, fallbackFontSizePt);
+  }
   return fallbackText;
+}
+
+/**
+ * Computes safe HTML rowSpan values for unified redline table diffs while preserving
+ * Word <w:vMerge> spans whenever rows belong to the B-side (new) table layout.
+ */
+function computeUnifiedTableRowSpans(
+  rows: NonNullable<DiffRow['tableDiff']>['rows'],
+  cellRowSpans: number[][] | undefined,
+  colCount: number,
+): number[][] | undefined {
+  if (!cellRowSpans || cellRowSpans.length === 0) return undefined;
+  const result: number[][] = rows.map(() => new Array<number>(colCount).fill(1));
+  let hasNonDefault = false;
+
+  for (let ci = 0; ci < colCount; ci++) {
+    let ri = 0;
+    while (ri < rows.length) {
+      const tr = rows[ri];
+      const newIdx = tr.newRowIndex;
+      if (newIdx !== undefined) {
+        const origSpan = cellRowSpans[newIdx]?.[ci] ?? 1;
+        if (origSpan > 1) {
+          // Extend across subsequent unified rows whose newRowIndex falls inside [newIdx, newIdx + origSpan - 1]
+          let endRi = ri;
+          for (let next = ri + 1; next < rows.length; next++) {
+            const nextNewIdx = rows[next].newRowIndex;
+            if (nextNewIdx === undefined) {
+              // Deleted row interleaved — only extend if another continuation row appears after it
+              continue;
+            }
+            if (nextNewIdx > newIdx && nextNewIdx < newIdx + origSpan) {
+              endRi = next;
+            } else {
+              break;
+            }
+          }
+          const spanLen = endRi - ri + 1;
+          if (spanLen > 1) {
+            result[ri][ci] = spanLen;
+            for (let k = ri + 1; k <= endRi; k++) {
+              result[k][ci] = 0;
+            }
+            hasNonDefault = true;
+            ri = endRi + 1;
+            continue;
+          }
+        }
+      }
+      ri += 1;
+    }
+  }
+
+  return hasNonDefault ? result : undefined;
+}
+
+function pickCellBorderSide(
+  cellOverride: BorderSideStyle | undefined,
+  tableFallback: BorderSideStyle | undefined,
+): string {
+  const resolved = cellOverride ?? tableFallback;
+  if (!resolved) return 'none';
+  return borderSideToCss(resolved) ?? 'none';
+}
+
+/**
+ * Resolves exact CSS border properties for a table cell (ri, ci), combining
+ * per-cell `<w:tcBorders>` overrides over `<w:tblBorders>`/`<w:tblStyle>` rules.
+ */
+function resolveTableCellBorderCss(
+  ri: number,
+  ci: number,
+  rowCount: number,
+  colCount: number,
+  rowSpan: number,
+  colSpan: number,
+  tableBorders: TableBorders | undefined,
+  cellBorders: BoxBorders | undefined,
+  hasBorders: boolean | undefined,
+  fallbackColor: string,
+): Pick<React.CSSProperties, 'borderTop' | 'borderRight' | 'borderBottom' | 'borderLeft'> {
+  if (!tableBorders && !cellBorders) {
+    if (hasBorders === false) {
+      return { borderTop: 'none', borderRight: 'none', borderBottom: 'none', borderLeft: 'none' };
+    }
+    const fallback = `0.5pt solid ${fallbackColor}`;
+    return { borderTop: fallback, borderRight: fallback, borderBottom: fallback, borderLeft: fallback };
+  }
+
+  const isTopEdge = ri === 0;
+  const isBottomEdge = ri + rowSpan >= rowCount;
+  const isLeftEdge = ci === 0;
+  const isRightEdge = ci + colSpan >= colCount;
+
+  return {
+    borderTop: pickCellBorderSide(cellBorders?.top, isTopEdge ? tableBorders?.top : tableBorders?.insideH),
+    borderBottom: pickCellBorderSide(
+      cellBorders?.bottom,
+      isBottomEdge ? tableBorders?.bottom : tableBorders?.insideH,
+    ),
+    borderLeft: pickCellBorderSide(cellBorders?.left, isLeftEdge ? tableBorders?.left : tableBorders?.insideV),
+    borderRight: pickCellBorderSide(
+      cellBorders?.right,
+      isRightEdge ? tableBorders?.right : tableBorders?.insideV,
+    ),
+  };
 }
 
 interface PrintBlockProps {
@@ -179,16 +620,27 @@ interface PrintBlockProps {
   compareMode: CompareMode;
   showHighlights: boolean;
   isActive: boolean;
+  defaultTabStopPt?: number;
   onSelectRow?: (row: DiffRow) => void;
 }
 
 /**
  * Renders a single DocBlock on a physical Word print sheet with authentic OOXML
- * font, spacing, indentation, list numbering, table grid/shading, image dimensions,
- * and optional Microsoft Word Track Changes margin revision bar + inline redlining.
+ * font, spacing, indentation, tab stops, 4-side borders, list numbering, table
+ * grid/borders/vMerge/cell shading, image dimensions, and optional Word Track
+ * Changes margin revision bars + run-preserving inline redlining.
  */
 const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
-  ({ block, diffRow, side, compareMode, showHighlights, isActive, onSelectRow }) => {
+  ({
+    block,
+    diffRow,
+    side,
+    compareMode,
+    showHighlights,
+    isActive,
+    defaultTabStopPt = 36,
+    onSelectRow,
+  }) => {
     const fontSizePt = resolveBlockFontSizePt(block);
     const { beforePt, afterPt, lineHeightPt } = resolveBlockSpacingPt(block);
     const pl = block.printLayout;
@@ -216,14 +668,43 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
       }
     }
 
+    const pBorders = pl?.borders;
+    const borderTopCss = borderSideToCss(pBorders?.top);
+    const borderRightCss = borderSideToCss(pBorders?.right);
+    const borderBottomCss =
+      borderSideToCss(pBorders?.bottom) ??
+      (pl?.borderBottomColor ? `0.75pt solid ${pl.borderBottomColor}` : undefined);
+    const borderLeftCss = borderSideToCss(pBorders?.left);
+    const hasSideBorder = Boolean(
+      (borderLeftCss && borderLeftCss !== 'none') || (borderRightCss && borderRightCss !== 'none'),
+    );
+
+    const hlBlockBg = block.style?.highlight
+      ? resolveHighlightCssColor(block.style.highlight)
+      : undefined;
+
+    const decorations: string[] = [];
+    if (block.style?.underline) decorations.push('underline');
+    if (block.style?.strike) decorations.push('line-through');
+
     const baseTypography: React.CSSProperties = {
       fontFamily: resolveWordFontFamily(block.style?.fontFamily),
       fontSize: `${fontSizePt}pt`,
       lineHeight: `${lineHeightPt}pt`,
       marginTop: `${beforePt}pt`,
       marginBottom: `${afterPt}pt`,
-      paddingLeft: pl?.indentLeftPt ? `${pl.indentLeftPt}pt` : undefined,
-      paddingRight: pl?.indentRightPt ? `${pl.indentRightPt}pt` : undefined,
+      paddingLeft: pl?.indentLeftPt
+        ? `${pl.indentLeftPt}pt`
+        : hasSideBorder
+          ? '4pt'
+          : undefined,
+      paddingRight: pl?.indentRightPt
+        ? `${pl.indentRightPt}pt`
+        : hasSideBorder
+          ? '4pt'
+          : undefined,
+      paddingTop: borderTopCss && borderTopCss !== 'none' ? '3pt' : undefined,
+      paddingBottom: borderBottomCss && borderBottomCss !== 'none' ? '3pt' : undefined,
       textIndent:
         block.kind !== 'list' && pl?.firstLineIndentPt ? `${pl.firstLineIndentPt}pt` : undefined,
       textAlign: block.style?.align ?? (block.kind === 'paragraph' ? 'left' : undefined),
@@ -237,9 +718,15 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
             ? 700
             : 400,
       fontStyle: block.style?.italic ? 'italic' : undefined,
-      backgroundColor: blockHighlightBg ?? pl?.shadingColor ?? block.style?.highlight ?? undefined,
-      borderBottom: pl?.borderBottomColor ? `1pt solid ${pl.borderBottomColor}` : undefined,
-      paddingBottom: pl?.borderBottomColor ? '3pt' : undefined,
+      textDecoration: decorations.length > 0 ? decorations.join(' ') : undefined,
+      textTransform: block.style?.allCaps ? 'uppercase' : undefined,
+      fontVariant: block.style?.smallCaps ? 'small-caps' : undefined,
+      letterSpacing: block.style?.letterSpacingPt ? `${block.style.letterSpacingPt}pt` : undefined,
+      backgroundColor: blockHighlightBg ?? pl?.shadingColor ?? hlBlockBg ?? undefined,
+      borderTop: borderTopCss && borderTopCss !== 'none' ? borderTopCss : undefined,
+      borderRight: borderRightCss && borderRightCss !== 'none' ? borderRightCss : undefined,
+      borderBottom: borderBottomCss && borderBottomCss !== 'none' ? borderBottomCss : undefined,
+      borderLeft: borderLeftCss && borderLeftCss !== 'none' ? borderLeftCss : undefined,
     };
 
     const handleClick =
@@ -266,17 +753,44 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
       />
     ) : null;
 
-    // 1. TABLE BLOCK (Authentic Word grid, column ratios, cell shading & inline cell diffs)
+    // 1. TABLE BLOCK (Authentic Word grid, borderless & per-cell borders, vMerge rowSpans, cell margins & multi-paragraph runs)
     if (block.kind === 'table' && block.tableRows && block.tableRows.length > 0) {
       const tableLayout = block.tableLayout;
-      const hasBorders = tableLayout?.hasBorders !== false;
       const borderColor = tableLayout?.borderColor ?? '#94A3B8';
       const colWidths = tableLayout?.colWidthsPt;
       const totalColW = colWidths?.reduce((acc, w) => acc + w, 0) ?? 0;
+      const cellMar = tableLayout?.cellMarginPt ??
+        (tableLayout?.hasBorders === false
+          ? WORD_DEFAULT_CELL_MARGIN_PT
+          : { top: 2.5, right: 5.4, bottom: 2.5, left: 5.4 });
+      const cellPaddingCss = `${cellMar.top}pt ${cellMar.right}pt ${cellMar.bottom}pt ${cellMar.left}pt`;
+
+      const tableWidthCss: React.CSSProperties = {
+        width: tableLayout?.tableWidthPct
+          ? `${tableLayout.tableWidthPct}%`
+          : tableLayout?.tableWidthPt
+            ? `${tableLayout.tableWidthPt}pt`
+            : '100%',
+        maxWidth: '100%',
+        marginLeft:
+          tableLayout?.align === 'center' || tableLayout?.align === 'right'
+            ? 'auto'
+            : tableLayout?.indentLeftPt
+              ? `${tableLayout.indentLeftPt}pt`
+              : undefined,
+        marginRight: tableLayout?.align === 'center' ? 'auto' : undefined,
+      };
 
       // In unified redline mode, render diffRow.tableDiff rows so added & deleted rows appear together
       if (side === 'unified' && showHighlights && diffRow?.tableDiff) {
         const tDiff = diffRow.tableDiff;
+        const rowCount = tDiff.rows.length;
+        const colCount = tDiff.columnCount;
+        const unifiedRowSpans = computeUnifiedTableRowSpans(
+          tDiff.rows,
+          tableLayout?.cellRowSpans,
+          colCount,
+        );
         return (
           <div
             data-print-row-id={diffRow?.id}
@@ -286,11 +800,12 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
           >
             {marginBarEl}
             <table
-              className="w-full border-collapse"
+              className="border-collapse"
               style={{
+                ...tableWidthCss,
                 fontFamily: resolveWordFontFamily(block.style?.fontFamily),
                 fontSize: `${fontSizePt}pt`,
-                lineHeight: `${fontSizePt * 1.25}pt`,
+                lineHeight: `${Math.round(fontSizePt * 1.2 * 10) / 10}pt`,
                 tableLayout: colWidths && totalColW > 0 ? 'fixed' : 'auto',
               }}
             >
@@ -303,15 +818,31 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
               )}
               <tbody>
                 {tDiff.rows.map((tr, ri) => {
+                  const origRowIdx = tr.newRowIndex ?? tr.oldRowIndex ?? ri;
                   const rowTint =
                     tr.type === 'insert'
                       ? 'rgba(16, 185, 129, 0.14)'
                       : tr.type === 'delete'
                         ? 'rgba(244, 63, 94, 0.14)'
                         : undefined;
+                  const rowH = tableLayout?.rowHeightsPt?.[origRowIdx];
                   return (
-                    <tr key={ri} style={{ backgroundColor: rowTint }}>
+                    <tr
+                      key={ri}
+                      style={{
+                        backgroundColor: rowTint,
+                        height: rowH?.rule === 'exact' ? `${rowH.heightPt}pt` : undefined,
+                      }}
+                    >
                       {tr.cells.map((cell, ci) => {
+                        const rowSpan = unifiedRowSpans?.[ri]?.[ci] ?? 1;
+                        if (rowSpan === 0) {
+                          return null;
+                        }
+                        const colSpan =
+                          tr.newRowIndex !== undefined
+                            ? (tableLayout?.cellColSpans?.[tr.newRowIndex]?.[ci] ?? 1)
+                            : 1;
                         const cellBg =
                           rowTint ??
                           (cell.type === 'insert'
@@ -320,23 +851,44 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
                               ? 'rgba(244, 63, 94, 0.14)'
                               : cell.type === 'style-only'
                                 ? 'rgba(245, 158, 11, 0.16)'
-                                : tableLayout?.cellShading?.[tr.newRowIndex ?? tr.oldRowIndex ?? ri]?.[ci]);
+                                : tableLayout?.cellShading?.[origRowIdx]?.[ci]);
                         const styleObj = cell.newStyle ?? cell.oldStyle;
+                        const borderCss = resolveTableCellBorderCss(
+                          ri,
+                          ci,
+                          rowCount,
+                          colCount,
+                          rowSpan,
+                          colSpan,
+                          tableLayout?.borders,
+                          tableLayout?.cellBorders?.[origRowIdx]?.[ci],
+                          tableLayout?.hasBorders,
+                          borderColor,
+                        );
+                        const vAlign = tableLayout?.cellVAlign?.[origRowIdx]?.[ci];
+                        const richParas = tableLayout?.cellParagraphs?.[origRowIdx]?.[ci];
+                        const useRich = isCellUsingRichParagraphs(cell, richParas, showHighlights);
                         return (
                           <td
                             key={ci}
-                            className="align-top break-words"
+                            colSpan={colSpan > 1 ? colSpan : undefined}
+                            rowSpan={rowSpan > 1 ? rowSpan : undefined}
+                            className="break-words"
                             style={{
-                              border: hasBorders ? `0.6pt solid ${borderColor}` : 'none',
-                              padding: '3.5pt 5pt',
+                              ...borderCss,
+                              padding: cellPaddingCss,
                               backgroundColor: cellBg,
-                              ...resolveTextCss(styleObj),
-                              textAlign: styleObj?.align,
+                              verticalAlign:
+                                vAlign === 'center' ? 'middle' : vAlign === 'bottom' ? 'bottom' : 'top',
+                              ...(useRich ? undefined : resolveTextCss(styleObj)),
+                              textAlign: useRich ? undefined : styleObj?.align,
                             }}
                           >
                             {renderTableCellContent(
                               cell,
                               cell.newText ?? cell.oldText ?? '',
+                              richParas,
+                              styleObj?.fontSizePt ?? fontSizePt,
                               'unified',
                               showHighlights,
                             )}
@@ -353,15 +905,19 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
       }
 
       // Side A or Side B (or clean print preview without highlights)
-      const diffRowsByOrigIdx = new Map<number, (typeof diffRow extends { tableDiff?: infer TD } ? TD : never) extends { rows: Array<infer TR> } ? TR : never>();
+      type TableDiffRowItem = NonNullable<DiffRow['tableDiff']>['rows'][number];
+      const diffRowsByOrigIdx = new Map<number, TableDiffRowItem>();
       if (diffRow?.tableDiff && showHighlights) {
         for (const tr of diffRow.tableDiff.rows) {
           const idx = side === 'A' ? tr.oldRowIndex : tr.newRowIndex;
           if (idx !== undefined) {
-            diffRowsByOrigIdx.set(idx, tr as never);
+            diffRowsByOrigIdx.set(idx, tr);
           }
         }
       }
+
+      const rowCount = block.tableRows.length;
+      const maxCols = Math.max(1, ...block.tableRows.map((r) => r.length));
 
       return (
         <div
@@ -372,11 +928,12 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
         >
           {marginBarEl}
           <table
-            className="w-full border-collapse"
+            className="border-collapse"
             style={{
+              ...tableWidthCss,
               fontFamily: resolveWordFontFamily(block.style?.fontFamily),
               fontSize: `${fontSizePt}pt`,
-              lineHeight: `${fontSizePt * 1.25}pt`,
+              lineHeight: `${Math.round(fontSizePt * 1.2 * 10) / 10}pt`,
               tableLayout: colWidths && totalColW > 0 ? 'fixed' : 'auto',
             }}
           >
@@ -389,9 +946,7 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
             )}
             <tbody>
               {block.tableRows.map((row, ri) => {
-                const matchedDiffTr = diffRowsByOrigIdx.get(ri) as
-                  | NonNullable<DiffRow['tableDiff']>['rows'][number]
-                  | undefined;
+                const matchedDiffTr = diffRowsByOrigIdx.get(ri);
                 const wholeTableTint =
                   showHighlights && rowType === 'insert' && side === 'B'
                     ? 'rgba(16, 185, 129, 0.12)'
@@ -405,14 +960,29 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
                     : showHighlights && matchedDiffTr?.type === 'delete' && side === 'A'
                       ? 'rgba(244, 63, 94, 0.14)'
                       : undefined);
+                const rowH = tableLayout?.rowHeightsPt?.[ri];
 
                 return (
-                  <tr key={ri} style={{ backgroundColor: rowTint }}>
+                  <tr
+                    key={ri}
+                    style={{
+                      backgroundColor: rowTint,
+                      height: rowH ? `${rowH.heightPt}pt` : undefined,
+                    }}
+                  >
                     {row.map((cellText, ci) => {
+                      const rowSpan = tableLayout?.cellRowSpans?.[ri]?.[ci] ?? 1;
+                      if (rowSpan === 0) {
+                        // Covered by an earlier row's <w:vMerge w:val="restart"/>
+                        return null;
+                      }
+
                       const cellStyle = block.tableCellStyles?.[ri]?.[ci];
                       const cellDiff = matchedDiffTr?.cells[ci];
-                      const colSpan = tableLayout?.cellColSpans?.[ri]?.[ci];
+                      const colSpan = tableLayout?.cellColSpans?.[ri]?.[ci] ?? 1;
                       const shading = tableLayout?.cellShading?.[ri]?.[ci];
+                      const vAlign = tableLayout?.cellVAlign?.[ri]?.[ci];
+                      const richParas = tableLayout?.cellParagraphs?.[ri]?.[ci];
                       const cellTint =
                         rowTint ??
                         (showHighlights && cellDiff?.type === 'style-only'
@@ -423,28 +993,45 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
                               : 'rgba(16, 185, 129, 0.08)'
                             : shading);
 
+                      const borderCss = resolveTableCellBorderCss(
+                        ri,
+                        ci,
+                        rowCount,
+                        maxCols,
+                        rowSpan,
+                        colSpan,
+                        tableLayout?.borders,
+                        tableLayout?.cellBorders?.[ri]?.[ci],
+                        tableLayout?.hasBorders,
+                        borderColor,
+                      );
+
+                      const useRich = isCellUsingRichParagraphs(cellDiff, richParas, showHighlights);
+
                       return (
                         <td
                           key={ci}
-                          colSpan={colSpan && colSpan > 1 ? colSpan : undefined}
-                          className="align-top break-words"
+                          colSpan={colSpan > 1 ? colSpan : undefined}
+                          rowSpan={rowSpan > 1 ? rowSpan : undefined}
+                          className="break-words"
                           style={{
-                            border: hasBorders ? `0.6pt solid ${borderColor}` : 'none',
-                            padding: '3.5pt 5pt',
+                            ...borderCss,
+                            padding: cellPaddingCss,
                             backgroundColor: cellTint,
-                            ...resolveTextCss(cellStyle),
-                            textAlign: cellStyle?.align,
-                            fontWeight:
-                              cellStyle?.bold !== undefined
-                                ? cellStyle.bold
-                                  ? 700
-                                  : 400
-                                : ri === 0 && !shading
-                                  ? 600
-                                  : undefined,
+                            verticalAlign:
+                              vAlign === 'center' ? 'middle' : vAlign === 'bottom' ? 'bottom' : 'top',
+                            ...(useRich ? undefined : resolveTextCss(cellStyle)),
+                            textAlign: useRich ? undefined : cellStyle?.align,
                           }}
                         >
-                          {renderTableCellContent(cellDiff, cellText, side, showHighlights)}
+                          {renderTableCellContent(
+                            cellDiff,
+                            cellText,
+                            richParas,
+                            cellStyle?.fontSizePt ?? fontSizePt,
+                            side,
+                            showHighlights,
+                          )}
                         </td>
                       );
                     })}
@@ -457,16 +1044,16 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
       );
     }
 
-    // 2. STANDALONE IMAGE BLOCK (Exact Word print dimensions from <wp:extent>)
+    // 2. STANDALONE IMAGE BLOCK (Exact Word print dimensions from <wp:extent> & true alignment)
     if (block.kind === 'image' && block.image) {
-      const frameColor =
-        showHighlights && isChanged
-          ? rowType === 'insert'
-            ? 'border-emerald-500 bg-emerald-50/40'
-            : rowType === 'delete'
-              ? 'border-rose-500 bg-rose-50/40'
-              : 'border-amber-500 bg-amber-50/40'
-          : 'border-transparent';
+      const showImageFrame = showHighlights && isChanged;
+      const frameClass = showImageFrame
+        ? rowType === 'insert'
+          ? 'rounded border border-emerald-500 bg-emerald-50/40 p-1'
+          : rowType === 'delete'
+            ? 'rounded border border-rose-500 bg-rose-50/40 p-1'
+            : 'rounded border border-amber-500 bg-amber-50/40 p-1'
+        : '';
 
       const imgStyle: React.CSSProperties = {
         width: block.image.widthPt ? `${block.image.widthPt}pt` : undefined,
@@ -487,17 +1074,18 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
           style={{
             marginTop: `${beforePt}pt`,
             marginBottom: `${afterPt}pt`,
-            textAlign: block.style?.align ?? 'center',
+            paddingLeft: pl?.indentLeftPt ? `${pl.indentLeftPt}pt` : undefined,
+            textAlign: block.style?.align ?? 'left',
           }}
         >
           {marginBarEl}
-          <div className={`inline-block rounded border p-1 ${frameColor}`}>
+          <div className={`inline-block ${frameClass}`}>
             {block.image.dataUrl ? (
               <img
                 src={block.image.dataUrl}
                 alt={block.image.altText ?? block.image.fileName}
                 style={imgStyle}
-                className="mx-auto block bg-slate-100/60 object-contain"
+                className="block object-contain"
                 draggable={false}
               />
             ) : (
@@ -510,32 +1098,77 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
       );
     }
 
-    // 3. PARAGRAPH, HEADING, OR LIST BLOCK
+    // 3. PARAGRAPH, HEADING, OR LIST BLOCK (Run-preserving diff + true Word tab stops)
+    const effectiveTabStep = pl?.defaultTabStopPt ?? defaultTabStopPt;
     let bodyContent: React.ReactNode;
+
     if (showHighlights && diffRow && rowType === 'modify' && !isStyleOnly) {
-      if (side === 'A' && diffRow.oldSpans) {
-        bodyContent = renderInlineWordSpans(diffRow.oldSpans, 'A', true);
-      } else if (side === 'B' && diffRow.newSpans) {
-        bodyContent = renderInlineWordSpans(diffRow.newSpans, 'B', true);
-      } else if (side === 'unified' && diffRow.unifiedSpans) {
-        bodyContent = renderInlineWordSpans(diffRow.unifiedSpans, 'unified', true);
+      const sourceSpans =
+        side === 'A'
+          ? diffRow.oldSpans
+          : side === 'B'
+            ? diffRow.newSpans
+            : diffRow.unifiedSpans;
+      if (sourceSpans && sourceSpans.length > 0) {
+        const projected = projectDiffSpansOntoRuns(
+          sourceSpans,
+          side,
+          diffRow.oldBlock?.runs,
+          diffRow.newBlock?.runs,
+        );
+        bodyContent = renderStyledSpansWithTabs(
+          projected,
+          side,
+          true,
+          pl?.tabs,
+          effectiveTabStep,
+          fontSizePt,
+        );
       } else {
-        bodyContent = renderPlainBlockRuns(block);
+        bodyContent = renderStyledSpansWithTabs(
+          blockToPlainStyledSpans(block),
+          side,
+          false,
+          pl?.tabs,
+          effectiveTabStep,
+          fontSizePt,
+        );
       }
     } else if (showHighlights && rowType === 'delete' && (side === 'A' || side === 'unified')) {
       bodyContent = (
         <del className="text-rose-900 line-through decoration-rose-600 decoration-[1.25px]">
-          {renderPlainBlockRuns(block)}
+          {renderStyledSpansWithTabs(
+            blockToPlainStyledSpans(block),
+            side,
+            false,
+            pl?.tabs,
+            effectiveTabStep,
+            fontSizePt,
+          )}
         </del>
       );
     } else if (showHighlights && rowType === 'insert' && (side === 'B' || side === 'unified')) {
       bodyContent = (
         <ins className="text-emerald-950 underline decoration-emerald-600 decoration-[1.5px] underline-offset-2">
-          {renderPlainBlockRuns(block)}
+          {renderStyledSpansWithTabs(
+            blockToPlainStyledSpans(block),
+            side,
+            false,
+            pl?.tabs,
+            effectiveTabStep,
+            fontSizePt,
+          )}
         </ins>
       );
     } else {
-      bodyContent = renderPlainBlockRuns(block);
+      bodyContent = renderStyledSpansWithTabs(
+        blockToPlainStyledSpans(block),
+        side,
+        false,
+        pl?.tabs,
+        effectiveTabStep,
+        fontSizePt,
+      );
     }
 
     const styleBadge =
@@ -556,18 +1189,33 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
       const marker = pl?.listMarker ?? '•';
       const level = pl?.listLevel ?? 0;
       const listLeftPt = pl?.indentLeftPt ?? (level + 1) * 18;
+      const hangingPt =
+        pl?.firstLineIndentPt !== undefined && pl.firstLineIndentPt < 0
+          ? Math.abs(pl.firstLineIndentPt)
+          : 18;
+      const markerOffsetPt = Math.max(0, listLeftPt - hangingPt);
+      const suffixGapPt =
+        pl?.listSuffix === 'nothing' ? 0 : pl?.listSuffix === 'space' ? 3 : Math.max(4, hangingPt - 10);
+
       return (
         <div
           data-print-row-id={diffRow?.id}
           onClick={handleClick}
-          className={`relative flex items-start gap-[6pt] whitespace-pre-wrap break-words ${wrapperOutline}`}
+          className={`relative flex items-start whitespace-pre-wrap break-words ${wrapperOutline}`}
           style={{
             ...baseTypography,
-            paddingLeft: `${Math.max(12, listLeftPt - 12)}pt`,
+            paddingLeft: `${markerOffsetPt}pt`,
+            gap: `${Math.min(12, suffixGapPt)}pt`,
           }}
         >
           {marginBarEl}
-          <span className="shrink-0 select-none font-normal" style={{ minWidth: '12pt' }}>
+          <span
+            className="shrink-0 select-none"
+            style={{
+              minWidth: `${Math.min(Math.max(10, hangingPt - suffixGapPt), 32)}pt`,
+              ...resolveTextCss(pl?.listMarkerStyle),
+            }}
+          >
             {marker}
           </span>
           <span className="min-w-0 flex-1">
@@ -607,10 +1255,59 @@ const PrintSheetBlock: React.FC<PrintBlockProps> = React.memo(
 
 PrintSheetBlock.displayName = 'PrintSheetBlock';
 
+function renderHeaderFooterBand(
+  band: DocPageHeaderFooter,
+  pageNumber: number,
+  totalPages: number,
+  defaultTabStopPt: number,
+  isFooter: boolean,
+): React.ReactNode {
+  if (band.paragraphs && band.paragraphs.length > 0) {
+    return band.paragraphs.map((p, idx) => {
+      const resolvedText = p.text
+        .replace(/\{\{PAGE\}\}/g, String(pageNumber))
+        .replace(/\{\{NUMPAGES\}\}/g, String(totalPages));
+      const pCss: React.CSSProperties = {
+        ...resolveTextCss(p.style),
+        textAlign: p.align ?? band.align ?? (isFooter ? 'center' : 'right'),
+        borderTop: borderSideToCss(p.borderTop),
+        borderBottom: borderSideToCss(p.borderBottom),
+        paddingTop: p.borderTop && p.borderTop.style !== 'none' ? '2pt' : undefined,
+        paddingBottom: p.borderBottom && p.borderBottom.style !== 'none' ? '2pt' : undefined,
+      };
+      const spans: StyledWordSpan[] = [{ type: 'equal', text: resolvedText }];
+      return (
+        <div key={idx} style={pCss}>
+          {renderStyledSpansWithTabs(
+            spans,
+            'B',
+            false,
+            p.tabs,
+            defaultTabStopPt,
+            p.style?.fontSizePt ?? 8.5,
+          )}
+        </div>
+      );
+    });
+  }
+
+  return (
+    <div style={{ textAlign: band.align ?? (isFooter ? 'center' : 'right') }}>
+      {band.lines.join(' · ')}
+      {band.hasPageNumber
+        ? `${band.lines.length > 0 ? ' ' : ''}${
+            band.hasNumPages ? `${pageNumber} / ${totalPages}` : pageNumber
+          }`
+        : ''}
+    </div>
+  );
+}
+
 interface PaperSheetFrameProps {
   layout: DocPageLayout;
   scale: number;
   pageNumber: number;
+  sectionPageNumber: number;
   totalPages: number;
   headerLabel: string;
   children: React.ReactNode;
@@ -618,13 +1315,14 @@ interface PaperSheetFrameProps {
 
 /**
  * Renders an exact physical Word paper sheet (A4 / Letter / Landscape) scaled cleanly
- * via CSS transform so typography, margins, line wrapping, and headers/footers stay
- * identical to Word's Print Layout & exported PDF at any zoom level.
+ * via CSS transform so typography, margins, line wrapping, and section headers/footers
+ * stay faithful to Microsoft Word's Print Layout & exported PDF at any zoom level.
  */
 const PaperSheetFrame: React.FC<PaperSheetFrameProps> = ({
   layout,
   scale,
   pageNumber,
+  sectionPageNumber,
   totalPages,
   headerLabel,
   children,
@@ -641,6 +1339,23 @@ const PaperSheetFrame: React.FC<PaperSheetFrameProps> = ({
           columnGap: `${layout.columnGapPt ?? 36}pt`,
         }
       : {};
+
+  // Resolve Word's active header/footer honoring <w:titlePg/> & <w:evenAndOddHeaders/>
+  const activeHeader =
+    layout.differentFirstPage && sectionPageNumber === 1
+      ? layout.firstPageHeader
+      : layout.evenAndOddHeaders && pageNumber % 2 === 0
+        ? (layout.evenPageHeader ?? layout.header)
+        : layout.header;
+
+  const activeFooter =
+    layout.differentFirstPage && sectionPageNumber === 1
+      ? layout.firstPageFooter
+      : layout.evenAndOddHeaders && pageNumber % 2 === 0
+        ? (layout.evenPageFooter ?? layout.footer)
+        : layout.footer;
+
+  const defaultTabStep = layout.defaultTabStopPt ?? 36;
 
   return (
     <div
@@ -667,7 +1382,7 @@ const PaperSheetFrame: React.FC<PaperSheetFrameProps> = ({
         }}
       >
         {/* Running Word Header inside top margin band */}
-        {layout.header && (
+        {activeHeader && (
           <div
             aria-hidden="true"
             style={{
@@ -676,13 +1391,11 @@ const PaperSheetFrame: React.FC<PaperSheetFrameProps> = ({
               left: `${layout.marginLeftPt}pt`,
               right: `${layout.marginRightPt}pt`,
               fontSize: '8.5pt',
-              lineHeight: '11pt',
-              color: '#64748B',
-              textAlign: layout.header.align ?? 'right',
+              lineHeight: '11.5pt',
+              color: '#475569',
             }}
           >
-            {layout.header.lines.join(' · ')}
-            {layout.header.hasPageNumber ? ` ${pageNumber}` : ''}
+            {renderHeaderFooterBand(activeHeader, pageNumber, totalPages, defaultTabStep, false)}
           </div>
         )}
 
@@ -690,7 +1403,7 @@ const PaperSheetFrame: React.FC<PaperSheetFrameProps> = ({
         <div style={columnsStyle}>{children}</div>
 
         {/* Running Word Footer inside bottom margin band */}
-        {layout.footer && (
+        {activeFooter && (
           <div
             aria-hidden="true"
             style={{
@@ -699,15 +1412,11 @@ const PaperSheetFrame: React.FC<PaperSheetFrameProps> = ({
               left: `${layout.marginLeftPt}pt`,
               right: `${layout.marginRightPt}pt`,
               fontSize: '8.5pt',
-              lineHeight: '11pt',
-              color: '#64748B',
-              textAlign: layout.footer.align ?? 'center',
+              lineHeight: '11.5pt',
+              color: '#475569',
             }}
           >
-            {layout.footer.lines.join(' · ')}
-            {layout.footer.hasPageNumber
-              ? `${layout.footer.lines.length > 0 ? ' ' : ''}${pageNumber} / ${totalPages}`
-              : ''}
+            {renderHeaderFooterBand(activeFooter, pageNumber, totalPages, defaultTabStep, true)}
           </div>
         )}
       </div>
@@ -789,10 +1498,12 @@ const LazyPrintPageCard: React.FC<LazyPrintPageCardProps> = React.memo(
     }, [eager]);
 
     const shouldRenderContent = eager || inViewport;
-    const sheetWidthA = Math.round(layoutA.widthPt * PT_TO_PX * scale);
-    const sheetHeightA = Math.round(layoutA.heightPt * PT_TO_PX * scale);
-    const sheetWidthB = Math.round(layoutB.widthPt * PT_TO_PX * scale);
-    const sheetHeightB = Math.round(layoutB.heightPt * PT_TO_PX * scale);
+    const effectiveLayoutA = pair?.pageA?.layout ?? layoutA;
+    const effectiveLayoutB = pair?.pageB?.layout ?? unifiedPage?.layout ?? layoutB;
+    const sheetWidthA = Math.round(effectiveLayoutA.widthPt * PT_TO_PX * scale);
+    const sheetHeightA = Math.round(effectiveLayoutA.heightPt * PT_TO_PX * scale);
+    const sheetWidthB = Math.round(effectiveLayoutB.widthPt * PT_TO_PX * scale);
+    const sheetHeightB = Math.round(effectiveLayoutB.heightPt * PT_TO_PX * scale);
 
     const statusBadge = hasChanges
       ? {
@@ -828,11 +1539,12 @@ const LazyPrintPageCard: React.FC<LazyPrintPageCardProps> = React.memo(
     const renderSideSheet = (
       side: 'A' | 'B',
       page: PrintPage | null,
-      layout: DocPageLayout,
+      fallbackLayout: DocPageLayout,
       fileName: string,
     ) => {
-      const paperW = Math.round(layout.widthPt * PT_TO_PX * scale);
-      const paperH = Math.round(layout.heightPt * PT_TO_PX * scale);
+      const sheetLayout = page?.layout ?? fallbackLayout;
+      const paperW = Math.round(sheetLayout.widthPt * PT_TO_PX * scale);
+      const paperH = Math.round(sheetLayout.heightPt * PT_TO_PX * scale);
 
       return (
         <div className="flex flex-col items-center">
@@ -858,9 +1570,10 @@ const LazyPrintPageCard: React.FC<LazyPrintPageCardProps> = React.memo(
             </div>
           ) : (
             <PaperSheetFrame
-              layout={layout}
+              layout={sheetLayout}
               scale={scale}
               pageNumber={pageNumber}
+              sectionPageNumber={page.sectionPageNumber}
               totalPages={totalPages}
               headerLabel={`Halaman cetak ${pageNumber} ${side === 'A' ? 'Dokumen Asli' : 'Dokumen Revisi'}`}
             >
@@ -873,6 +1586,7 @@ const LazyPrintPageCard: React.FC<LazyPrintPageCardProps> = React.memo(
                   compareMode={compareMode}
                   showHighlights={showHighlights}
                   isActive={Boolean(activeRowId !== null && item.diffRow?.id === activeRowId)}
+                  defaultTabStopPt={sheetLayout.defaultTabStopPt}
                   onSelectRow={onSelectRow}
                 />
               ))}
@@ -951,9 +1665,10 @@ const LazyPrintPageCard: React.FC<LazyPrintPageCardProps> = React.memo(
         ) : unifiedPage ? (
           <div className="flex flex-col items-center">
             <PaperSheetFrame
-              layout={layoutB}
+              layout={unifiedPage.layout}
               scale={scale}
               pageNumber={pageNumber}
+              sectionPageNumber={unifiedPage.sectionPageNumber}
               totalPages={totalPages}
               headerLabel={`Tampilan cetak redline halaman ${pageNumber}`}
             >
@@ -969,6 +1684,7 @@ const LazyPrintPageCard: React.FC<LazyPrintPageCardProps> = React.memo(
                     compareMode={compareMode}
                     showHighlights={showHighlights}
                     isActive={activeRowId === row.id}
+                    defaultTabStopPt={unifiedPage.layout.defaultTabStopPt}
                     onSelectRow={onSelectRow}
                   />
                 );

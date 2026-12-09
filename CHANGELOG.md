@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-09
+
+### Ditambahkan
+- **diff**: Add Web Worker support for PDF visual diffs. (`c798e0d`)
+
 ## [0.8.3] - 2026-12-09
 
 ### Diubah

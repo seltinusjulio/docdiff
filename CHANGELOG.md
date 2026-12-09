@@ -2,6 +2,14 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-09
+
+### Ditambahkan
+- **docx**: Enhance layout rendering and formatting support. (`6796e9d`)
+
+### Diubah
+- Optimize rendering transitions and layout stability. (`23570f5`)
+
 ## [0.10.0] - 2026-12-09
 
 ### Ditambahkan

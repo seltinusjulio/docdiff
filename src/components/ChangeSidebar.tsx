@@ -287,18 +287,6 @@ export const ChangeSidebar: React.FC<ChangeSidebarProps> = ({
         >
           <button
             type="button"
-            onClick={() => onChangeOptions({ ...options, mode: 'text' })}
-            aria-pressed={options.mode === 'text'}
-            className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-              options.mode === 'text'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Teks Saja
-          </button>
-          <button
-            type="button"
             onClick={() => onChangeOptions({ ...options, mode: 'full' })}
             aria-pressed={options.mode === 'full'}
             className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
@@ -308,6 +296,18 @@ export const ChangeSidebar: React.FC<ChangeSidebarProps> = ({
             }`}
           >
             Gaya &amp; Gambar
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeOptions({ ...options, mode: 'text' })}
+            aria-pressed={options.mode === 'text'}
+            className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+              options.mode === 'text'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Teks Saja
           </button>
         </div>
 

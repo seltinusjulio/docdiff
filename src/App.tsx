@@ -49,7 +49,7 @@ export default function App() {
         ? new URLSearchParams(window.location.search).get('mode')
         : null;
     return {
-      mode: modeParam === 'full' ? 'full' : 'text',
+      mode: modeParam === 'text' ? 'text' : 'full',
       ignoreWhitespace: false,
       ignoreCase: false,
       ignoreSoftHyphen: false,

@@ -296,18 +296,6 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
             >
               <button
                 type="button"
-                onClick={() => onChangeCompareMode('text')}
-                aria-pressed={compareMode === 'text'}
-                className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  compareMode === 'text'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Teks Saja (Cepat)
-              </button>
-              <button
-                type="button"
                 onClick={() => onChangeCompareMode('full')}
                 aria-pressed={compareMode === 'full'}
                 className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
@@ -317,6 +305,18 @@ export const UploadWorkbench: React.FC<UploadWorkbenchProps> = ({
                 }`}
               >
                 Teks, Gaya &amp; Gambar
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeCompareMode('text')}
+                aria-pressed={compareMode === 'text'}
+                className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  compareMode === 'text'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Teks Saja (Cepat)
               </button>
             </div>
           </div>

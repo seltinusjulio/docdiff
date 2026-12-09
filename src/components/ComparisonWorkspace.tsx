@@ -84,7 +84,7 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
   const effectiveViewMode: ViewMode = viewMode === 'visual' && !isPdfVsPdf ? 'split' : viewMode;
   const [syncScroll, setSyncScroll] = useState(true);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
-  const [filter, setFilter] = useState<FilterType>('all');
+  const [filter, setFilter] = useState<FilterType>('changes');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOnlyMatches, setSearchOnlyMatches] = useState(false);
   const [searchCursor, setSearchCursor] = useState<{ query: string; index: number }>({

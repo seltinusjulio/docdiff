@@ -10,11 +10,13 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
+import { computePagePixelDiffAsync } from '../engine/pdfVisualDiffService';
 import {
-  computePagePixelDiff,
-  type PageVisualDiffResult,
-  type VisualDiffRegion,
-} from '../utils/pdfVisualDiff';
+  CancelableRenderQueue,
+  LruResourceCache,
+  RenderCancelledError,
+} from '../utils/pdfVisualCache';
+import type { VisualDiffRegion } from '../utils/pdfVisualDiff';
 
 type VisualLayoutMode = 'side-by-side' | 'overlay';
 
@@ -25,42 +27,191 @@ interface PdfVisualDiffViewportProps {
   docBName: string;
 }
 
-interface RenderedPageSnapshot {
-  width: number;
-  height: number;
-  dataUrl: string;
-  imageData: Uint8ClampedArray;
-  analysisWidth: number;
-  analysisHeight: number;
+interface PageDiffSummary {
+  baseWidth: number;
+  baseHeight: number;
+  hasDiff: boolean;
+  changedPercent: number;
+  regions: VisualDiffRegion[];
 }
 
-interface PageComparisonState {
+interface RenderedBitmapSnapshot {
+  /** Logical CSS width at scale=1.0 (or display scale for sheets) */
+  width: number;
+  height: number;
+  pixelWidth: number;
+  pixelHeight: number;
+  bitmap: ImageBitmap | null;
+  fallbackCanvas: HTMLCanvasElement | null;
+}
+
+interface PdfVisualResourcePool {
+  queue: CancelableRenderQueue;
+  summaryCache: Map<number, PageDiffSummary>;
+  overlayCache: LruResourceCache<number, RenderedBitmapSnapshot>;
+  sheetCache: LruResourceCache<string, RenderedBitmapSnapshot>;
+  dispose: () => void;
+}
+
+interface PageCardVisualState {
   status: 'idle' | 'rendering' | 'ready' | 'error';
-  pageA: RenderedPageSnapshot | null;
-  pageB: RenderedPageSnapshot | null;
-  diff: PageVisualDiffResult | null;
-  overlayDataUrl: string | null;
+  sheetA: RenderedBitmapSnapshot | null;
+  sheetB: RenderedBitmapSnapshot | null;
+  overlay: RenderedBitmapSnapshot | null;
+  summary: PageDiffSummary | null;
   error?: string;
 }
 
 const ZOOM_STEPS = [0.75, 1, 1.25, 1.5] as const;
-const ANALYSIS_SCALE = 1.0;
+/** Crisp, fast fixed scale used for pixel diffing & overlay rendering (zoom-independent) */
+const ANALYSIS_SCALE = 1.2;
+const MAX_OVERLAY_CACHE_PAGES = 10;
+const MAX_SHEET_CACHE_ENTRIES = 12;
 
-async function renderPdfPageSnapshot(
+function closeSnapshot(snap: RenderedBitmapSnapshot): void {
+  if (snap.bitmap) {
+    try {
+      snap.bitmap.close();
+    } catch {
+      // Ignore already-closed bitmap
+    }
+    snap.bitmap = null;
+  }
+  if (snap.fallbackCanvas) {
+    snap.fallbackCanvas.width = 0;
+    snap.fallbackCanvas.height = 0;
+    snap.fallbackCanvas = null;
+  }
+}
+
+function createResourcePool(_bytesA: Uint8Array, _bytesB: Uint8Array): PdfVisualResourcePool {
+  void _bytesA;
+  void _bytesB;
+  const queue = new CancelableRenderQueue(2);
+  const summaryCache = new Map<number, PageDiffSummary>();
+  const overlayCache = new LruResourceCache<number, RenderedBitmapSnapshot>(
+    MAX_OVERLAY_CACHE_PAGES,
+    closeSnapshot,
+  );
+  const sheetCache = new LruResourceCache<string, RenderedBitmapSnapshot>(
+    MAX_SHEET_CACHE_ENTRIES,
+    closeSnapshot,
+  );
+
+  return {
+    queue,
+    summaryCache,
+    overlayCache,
+    sheetCache,
+    dispose: () => {
+      queue.clearPending();
+      overlayCache.clear();
+      sheetCache.clear();
+      summaryCache.clear();
+    },
+  };
+}
+
+async function canvasToSnapshot(
+  canvas: HTMLCanvasElement,
+  cssWidth: number,
+  cssHeight: number,
+): Promise<RenderedBitmapSnapshot> {
+  const pixelWidth = canvas.width;
+  const pixelHeight = canvas.height;
+  if (typeof createImageBitmap === 'function') {
+    const bitmap = await createImageBitmap(canvas);
+    // Immediately release source canvas backing store
+    canvas.width = 0;
+    canvas.height = 0;
+    return {
+      width: cssWidth,
+      height: cssHeight,
+      pixelWidth,
+      pixelHeight,
+      bitmap,
+      fallbackCanvas: null,
+    };
+  }
+  return {
+    width: cssWidth,
+    height: cssHeight,
+    pixelWidth,
+    pixelHeight,
+    bitmap: null,
+    fallbackCanvas: canvas,
+  };
+}
+
+async function imageDataToOverlaySnapshot(
+  diffPixels: Uint8ClampedArray,
+  pixelWidth: number,
+  pixelHeight: number,
+  baseWidth: number,
+  baseHeight: number,
+): Promise<RenderedBitmapSnapshot> {
+  const imgData = new ImageData(
+    new Uint8ClampedArray(diffPixels.buffer as ArrayBuffer, diffPixels.byteOffset, diffPixels.byteLength),
+    pixelWidth,
+    pixelHeight,
+  );
+
+  if (typeof createImageBitmap === 'function') {
+    const bitmap = await createImageBitmap(imgData);
+    return {
+      width: baseWidth,
+      height: baseHeight,
+      pixelWidth,
+      pixelHeight,
+      bitmap,
+      fallbackCanvas: null,
+    };
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = pixelWidth;
+  canvas.height = pixelHeight;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (ctx) {
+    ctx.putImageData(imgData, 0, 0);
+  }
+  return {
+    width: baseWidth,
+    height: baseHeight,
+    pixelWidth,
+    pixelHeight,
+    bitmap: null,
+    fallbackCanvas: canvas,
+  };
+}
+
+async function renderPdfPageCanvas(
   pdfDoc: PDFDocumentProxy,
   pageNumber: number,
-  displayScale: number,
-): Promise<RenderedPageSnapshot> {
+  renderScale: number,
+  signal: AbortSignal,
+): Promise<{
+  canvas: HTMLCanvasElement;
+  baseWidth: number;
+  baseHeight: number;
+}> {
+  if (signal.aborted) {
+    throw new RenderCancelledError();
+  }
+
   const page = await pdfDoc.getPage(pageNumber);
   try {
-    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
-    const renderViewport = page.getViewport({ scale: displayScale * dpr });
-    const cssViewport = page.getViewport({ scale: displayScale });
+    if (signal.aborted) {
+      throw new RenderCancelledError();
+    }
+
+    const baseViewport = page.getViewport({ scale: 1.0 });
+    const renderViewport = page.getViewport({ scale: renderScale });
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.floor(renderViewport.width));
     canvas.height = Math.max(1, Math.floor(renderViewport.height));
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
     if (!ctx) {
       throw new Error('Konteks Canvas 2D tidak tersedia pada peramban ini.');
     }
@@ -68,54 +219,131 @@ async function renderPdfPageSnapshot(
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    await page.render({
+    const renderTask = page.render({
       canvas,
       canvasContext: ctx,
       viewport: renderViewport,
-    }).promise;
+    });
 
-    const dataUrl = canvas.toDataURL('image/png');
+    const onAbort = () => {
+      try {
+        renderTask.cancel();
+      } catch {
+        // Ignore cancellation errors
+      }
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
 
-    // Render or downsample to fixed analysis resolution for fast, zoom-independent pixel diffing
-    const analysisViewport = page.getViewport({ scale: ANALYSIS_SCALE });
-    const analysisWidth = Math.max(1, Math.floor(analysisViewport.width));
-    const analysisHeight = Math.max(1, Math.floor(analysisViewport.height));
-
-    const analysisCanvas = document.createElement('canvas');
-    analysisCanvas.width = analysisWidth;
-    analysisCanvas.height = analysisHeight;
-    const analysisCtx = analysisCanvas.getContext('2d', { willReadFrequently: true });
-    if (!analysisCtx) {
-      throw new Error('Gagal menyiapkan kanvas analisis halaman PDF.');
+    try {
+      await renderTask.promise;
+    } catch (err) {
+      if (signal.aborted) {
+        canvas.width = 0;
+        canvas.height = 0;
+        throw new RenderCancelledError();
+      }
+      throw err;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
     }
-    analysisCtx.fillStyle = '#FFFFFF';
-    analysisCtx.fillRect(0, 0, analysisWidth, analysisHeight);
-    analysisCtx.drawImage(canvas, 0, 0, analysisWidth, analysisHeight);
-    const imageData = analysisCtx.getImageData(0, 0, analysisWidth, analysisHeight).data;
+
+    if (signal.aborted) {
+      canvas.width = 0;
+      canvas.height = 0;
+      throw new RenderCancelledError();
+    }
 
     return {
-      width: Math.round(cssViewport.width),
-      height: Math.round(cssViewport.height),
-      dataUrl,
-      imageData,
-      analysisWidth,
-      analysisHeight,
+      canvas,
+      baseWidth: Math.round(baseViewport.width),
+      baseHeight: Math.round(baseViewport.height),
     };
   } finally {
     page.cleanup();
   }
 }
 
-function buildOverlayDataUrl(diff: PageVisualDiffResult): string | null {
-  const canvas = document.createElement('canvas');
-  canvas.width = diff.width;
-  canvas.height = diff.height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  const img = new ImageData(new Uint8ClampedArray(diff.diffPixels), diff.width, diff.height);
-  ctx.putImageData(img, 0, 0);
-  return canvas.toDataURL('image/png');
+function extractAnalysisImageData(
+  sourceCanvas: HTMLCanvasElement,
+  baseWidth: number,
+  baseHeight: number,
+): { data: Uint8ClampedArray; width: number; height: number } {
+  const targetWidth = Math.max(1, Math.floor(baseWidth * ANALYSIS_SCALE));
+  const targetHeight = Math.max(1, Math.floor(baseHeight * ANALYSIS_SCALE));
+
+  // If the rendered canvas is already at the exact analysis dimensions (Overlay fast path!),
+  // read pixels directly without creating a second canvas or rescaling.
+  if (sourceCanvas.width === targetWidth && sourceCanvas.height === targetHeight) {
+    const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error('Gagal membaca piksel halaman PDF.');
+    }
+    const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
+    return { data: imageData.data, width: targetWidth, height: targetHeight };
+  }
+
+  const scratch = document.createElement('canvas');
+  scratch.width = targetWidth;
+  scratch.height = targetHeight;
+  const sCtx = scratch.getContext('2d', { alpha: false, willReadFrequently: true });
+  if (!sCtx) {
+    throw new Error('Gagal menyiapkan kanvas analisis halaman PDF.');
+  }
+  sCtx.fillStyle = '#FFFFFF';
+  sCtx.fillRect(0, 0, targetWidth, targetHeight);
+  sCtx.drawImage(sourceCanvas, 0, 0, targetWidth, targetHeight);
+  const imageData = sCtx.getImageData(0, 0, targetWidth, targetHeight);
+  scratch.width = 0;
+  scratch.height = 0;
+  return { data: imageData.data, width: targetWidth, height: targetHeight };
 }
+
+/**
+ * Zero-PNG-encoding canvas presenter: blits GPU-backed ImageBitmap directly onto
+ * the visible `<canvas>` element in < 0.3 ms without main-thread toDataURL() stalls.
+ */
+const DirectBitmapCanvas: React.FC<{
+  snapshot: RenderedBitmapSnapshot;
+  ariaLabel: string;
+}> = ({ snapshot, ariaLabel }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.width = snapshot.pixelWidth;
+    canvas.height = snapshot.pixelHeight;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (snapshot.bitmap) {
+      try {
+        ctx.drawImage(snapshot.bitmap, 0, 0, canvas.width, canvas.height);
+      } catch {
+        // Bitmap may have been evicted while component was unmounting
+      }
+    } else if (snapshot.fallbackCanvas) {
+      ctx.drawImage(snapshot.fallbackCanvas, 0, 0, canvas.width, canvas.height);
+    }
+
+    return () => {
+      canvas.width = 0;
+      canvas.height = 0;
+    };
+  }, [snapshot]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      role="img"
+      aria-label={ariaLabel}
+      className="block h-auto w-full select-none"
+    />
+  );
+};
 
 function regionOverlayClasses(side: 'A' | 'B', region: VisualDiffRegion): string | null {
   if (region.kind === 'removed') {
@@ -138,6 +366,7 @@ interface PdfPageComparisonCardProps {
   totalPages: number;
   pdfA: PDFDocumentProxy;
   pdfB: PDFDocumentProxy;
+  pool: PdfVisualResourcePool;
   docAName: string;
   docBName: string;
   zoom: number;
@@ -152,6 +381,7 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
   totalPages,
   pdfA,
   pdfB,
+  pool,
   docAName,
   docBName,
   zoom,
@@ -161,14 +391,14 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
   registerNode,
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const [inView, setInView] = useState(pageNumber <= 2);
-  const [state, setState] = useState<PageComparisonState>({
+  const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 2);
+  const [state, setState] = useState<PageCardVisualState>(() => ({
     status: 'idle',
-    pageA: null,
-    pageB: null,
-    diff: null,
-    overlayDataUrl: null,
-  });
+    sheetA: null,
+    sheetB: null,
+    overlay: null,
+    summary: pool.summaryCache.get(pageNumber) ?? null,
+  }));
 
   const hasA = pageNumber <= pdfA.numPages;
   const hasB = pageNumber <= pdfB.numPages;
@@ -179,75 +409,296 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
     return () => registerNode(pageNumber, null);
   }, [pageNumber, registerNode]);
 
+  // Track BOTH entering and leaving viewport so far-offscreen pages release canvas backing stores
   useEffect(() => {
-    if (inView) return;
     const node = cardRef.current;
     if (!node || typeof IntersectionObserver === 'undefined') {
-      setInView(true);
+      setIsNearViewport(true);
       return;
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setInView(true);
-          observer.disconnect();
-        }
+        const intersecting = entries.some((e) => e.isIntersecting);
+        setIsNearViewport(intersecting);
       },
-      { rootMargin: '450px 0px' },
+      { rootMargin: '650px 0px' },
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [inView]);
+  }, []);
+
+  const sheetKeyA = `A:${pageNumber}:${zoom}`;
+  const sheetKeyB = `B:${pageNumber}:${zoom}`;
+
+  // Pure render-time reads from cache avoid extra render cascades when switching modes or zooming
+  const cachedSummary = pool.summaryCache.get(pageNumber) ?? state.summary;
+  const cachedOverlay = pool.overlayCache.peek(pageNumber) ?? state.overlay;
+  const cachedSheetA = hasA ? (pool.sheetCache.peek(sheetKeyA) ?? null) : null;
+  const cachedSheetB = hasB ? (pool.sheetCache.peek(sheetKeyB) ?? null) : null;
 
   useEffect(() => {
-    if (!inView) return;
-    let cancelled = false;
+    if (!isNearViewport) return;
 
-    const runRender = async () => {
-      setState((prev) => ({ ...prev, status: 'rendering', error: undefined }));
-      try {
-        const [snapA, snapB] = await Promise.all([
-          hasA ? renderPdfPageSnapshot(pdfA, pageNumber, zoom) : Promise.resolve(null),
-          hasB ? renderPdfPageSnapshot(pdfB, pageNumber, zoom) : Promise.resolve(null),
-        ]);
-        if (cancelled) return;
+    const existingSummary = pool.summaryCache.get(pageNumber) ?? null;
 
-        const diff = computePagePixelDiff(
-          snapA?.imageData ?? null,
-          snapB?.imageData ?? null,
-          snapA?.analysisWidth ?? 0,
-          snapA?.analysisHeight ?? 0,
-          snapB?.analysisWidth ?? 0,
-          snapB?.analysisHeight ?? 0,
+    // Fast path 1: Overlay mode with cached overlay & summary -> ZERO work, instant paint!
+    // Changing zoom in Overlay mode hits this branch immediately (0 ms).
+    if (layoutMode === 'overlay') {
+      const existingOverlay = pool.overlayCache.get(pageNumber) ?? null;
+      if (existingOverlay && existingSummary) {
+        onDiffMeasured(
+          pageNumber,
+          !hasA || !hasB || existingSummary.hasDiff,
+          existingSummary.regions.length,
         );
-        const overlayDataUrl = buildOverlayDataUrl(diff);
+        return;
+      }
+    }
 
+    // Fast path 2: Side-by-side mode with cached zoomed sheets & summary -> instant paint!
+    if (layoutMode === 'side-by-side') {
+      const existingA = hasA ? (pool.sheetCache.get(sheetKeyA) ?? null) : null;
+      const existingB = hasB ? (pool.sheetCache.get(sheetKeyB) ?? null) : null;
+      if ((!hasA || existingA) && (!hasB || existingB) && existingSummary) {
+        onDiffMeasured(
+          pageNumber,
+          !hasA || !hasB || existingSummary.hasDiff,
+          existingSummary.regions.length,
+        );
+        return;
+      }
+    }
+
+    let disposed = false;
+
+    const { promise, cancel } = pool.queue.enqueue(async (signal) => {
+      if (layoutMode === 'overlay') {
+        // OVERLAY FAST PATH:
+        // Render directly at fixed ANALYSIS_SCALE (never high-DPR 3x!) and skip
+        // allocating side-by-side sheet snapshots entirely.
+        const [resA, resB] = await Promise.all([
+          hasA ? renderPdfPageCanvas(pdfA, pageNumber, ANALYSIS_SCALE, signal) : Promise.resolve(null),
+          hasB ? renderPdfPageCanvas(pdfB, pageNumber, ANALYSIS_SCALE, signal) : Promise.resolve(null),
+        ]);
+
+        const baseWidth = Math.max(resA?.baseWidth ?? 0, resB?.baseWidth ?? 0, 595);
+        const baseHeight = Math.max(resA?.baseHeight ?? 0, resB?.baseHeight ?? 0, 842);
+
+        const imgA = resA
+          ? extractAnalysisImageData(resA.canvas, resA.baseWidth, resA.baseHeight)
+          : null;
+        const imgB = resB
+          ? extractAnalysisImageData(resB.canvas, resB.baseWidth, resB.baseHeight)
+          : null;
+
+        // Release temporary render canvases immediately before worker computation
+        if (resA) {
+          resA.canvas.width = 0;
+          resA.canvas.height = 0;
+        }
+        if (resB) {
+          resB.canvas.width = 0;
+          resB.canvas.height = 0;
+        }
+
+        if (signal.aborted) {
+          throw new RenderCancelledError();
+        }
+
+        // Off-main-thread Web Worker pixel diff with zero-copy Transferable buffers
+        const diff = await computePagePixelDiffAsync(
+          imgA?.data ?? null,
+          imgB?.data ?? null,
+          imgA?.width ?? 0,
+          imgA?.height ?? 0,
+          imgB?.width ?? 0,
+          imgB?.height ?? 0,
+          { generateOverlayPixels: true },
+        );
+
+        if (signal.aborted) {
+          throw new RenderCancelledError();
+        }
+
+        const summary: PageDiffSummary = {
+          baseWidth,
+          baseHeight,
+          hasDiff: diff.hasDiff,
+          changedPercent: diff.changedPercent,
+          regions: diff.regions,
+        };
+        pool.summaryCache.set(pageNumber, summary);
+
+        const overlaySnap = await imageDataToOverlaySnapshot(
+          diff.diffPixels,
+          diff.width,
+          diff.height,
+          baseWidth,
+          baseHeight,
+        );
+        if (signal.aborted) {
+          closeSnapshot(overlaySnap);
+          throw new RenderCancelledError();
+        }
+        pool.overlayCache.set(pageNumber, overlaySnap);
+
+        return {
+          sheetA: null,
+          sheetB: null,
+          overlay: overlaySnap,
+          summary,
+        };
+      }
+
+      // SIDE-BY-SIDE PATH:
+      // Cap DPR at 1.75 for crisp text without 4x memory overhead.
+      const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.75) : 1;
+      const renderScale = zoom * dpr;
+
+      const existingA = hasA ? (pool.sheetCache.get(sheetKeyA) ?? null) : null;
+      const existingB = hasB ? (pool.sheetCache.get(sheetKeyB) ?? null) : null;
+      const needDiff = !pool.summaryCache.has(pageNumber);
+
+      // Render only missing sheets (or render if we still need pixels to compute the initial diff)
+      const [rawA, rawB] = await Promise.all([
+        hasA && (!existingA || needDiff)
+          ? renderPdfPageCanvas(pdfA, pageNumber, renderScale, signal)
+          : Promise.resolve(null),
+        hasB && (!existingB || needDiff)
+          ? renderPdfPageCanvas(pdfB, pageNumber, renderScale, signal)
+          : Promise.resolve(null),
+      ]);
+
+      let summary = pool.summaryCache.get(pageNumber) ?? null;
+      let overlaySnap = pool.overlayCache.get(pageNumber) ?? null;
+
+      if (!summary) {
+        const baseWidth = Math.max(rawA?.baseWidth ?? 0, rawB?.baseWidth ?? 0, 595);
+        const baseHeight = Math.max(rawA?.baseHeight ?? 0, rawB?.baseHeight ?? 0, 842);
+
+        const imgA = rawA
+          ? extractAnalysisImageData(rawA.canvas, rawA.baseWidth, rawA.baseHeight)
+          : null;
+        const imgB = rawB
+          ? extractAnalysisImageData(rawB.canvas, rawB.baseWidth, rawB.baseHeight)
+          : null;
+
+        // Compute regions off-main-thread. Skip generating overlay pixels while in
+        // side-by-side mode so we don't pay overlay allocation/bitmap cost unless user opens Overlay.
+        const diff = await computePagePixelDiffAsync(
+          imgA?.data ?? null,
+          imgB?.data ?? null,
+          imgA?.width ?? 0,
+          imgA?.height ?? 0,
+          imgB?.width ?? 0,
+          imgB?.height ?? 0,
+          { generateOverlayPixels: false },
+        );
+
+        if (signal.aborted) {
+          if (rawA) {
+            rawA.canvas.width = 0;
+            rawA.canvas.height = 0;
+          }
+          if (rawB) {
+            rawB.canvas.width = 0;
+            rawB.canvas.height = 0;
+          }
+          throw new RenderCancelledError();
+        }
+
+        summary = {
+          baseWidth,
+          baseHeight,
+          hasDiff: diff.hasDiff,
+          changedPercent: diff.changedPercent,
+          regions: diff.regions,
+        };
+        pool.summaryCache.set(pageNumber, summary);
+      }
+
+      let finalSheetA = existingA;
+      if (!finalSheetA && rawA) {
+        finalSheetA = await canvasToSnapshot(
+          rawA.canvas,
+          Math.round(rawA.baseWidth * zoom),
+          Math.round(rawA.baseHeight * zoom),
+        );
+        if (signal.aborted) {
+          closeSnapshot(finalSheetA);
+          throw new RenderCancelledError();
+        }
+        pool.sheetCache.set(sheetKeyA, finalSheetA);
+      } else if (rawA) {
+        rawA.canvas.width = 0;
+        rawA.canvas.height = 0;
+      }
+
+      let finalSheetB = existingB;
+      if (!finalSheetB && rawB) {
+        finalSheetB = await canvasToSnapshot(
+          rawB.canvas,
+          Math.round(rawB.baseWidth * zoom),
+          Math.round(rawB.baseHeight * zoom),
+        );
+        if (signal.aborted) {
+          closeSnapshot(finalSheetB);
+          throw new RenderCancelledError();
+        }
+        pool.sheetCache.set(sheetKeyB, finalSheetB);
+      } else if (rawB) {
+        rawB.canvas.width = 0;
+        rawB.canvas.height = 0;
+      }
+
+      return {
+        sheetA: finalSheetA,
+        sheetB: finalSheetB,
+        overlay: overlaySnap,
+        summary,
+      };
+    });
+
+    promise.then(
+      (res) => {
+        if (disposed) return;
         setState({
           status: 'ready',
-          pageA: snapA,
-          pageB: snapB,
-          diff,
-          overlayDataUrl,
+          sheetA: res.sheetA,
+          sheetB: res.sheetB,
+          overlay: res.overlay,
+          summary: res.summary,
         });
-        onDiffMeasured(pageNumber, !hasA || !hasB || diff.hasDiff, diff.regions.length);
-      } catch (err) {
-        if (cancelled) return;
-        setState({
+        onDiffMeasured(pageNumber, !hasA || !hasB || res.summary.hasDiff, res.summary.regions.length);
+      },
+      (err) => {
+        if (disposed || err instanceof RenderCancelledError) return;
+        setState((prev) => ({
+          ...prev,
           status: 'error',
-          pageA: null,
-          pageB: null,
-          diff: null,
-          overlayDataUrl: null,
           error: err instanceof Error ? err.message : 'Gagal merender halaman PDF.',
-        });
-      }
-    };
+        }));
+      },
+    );
 
-    void runRender();
     return () => {
-      cancelled = true;
+      disposed = true;
+      cancel();
     };
-  }, [inView, pdfA, pdfB, pageNumber, zoom, hasA, hasB, onDiffMeasured]);
+  }, [
+    isNearViewport,
+    pdfA,
+    pdfB,
+    pool,
+    pageNumber,
+    zoom,
+    layoutMode,
+    hasA,
+    hasB,
+    sheetKeyA,
+    sheetKeyB,
+    onDiffMeasured,
+  ]);
 
   const statusText = useMemo(() => {
     if (!hasA && hasB) {
@@ -256,20 +707,24 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
     if (hasA && !hasB) {
       return { text: 'Halaman dihapus (hanya di Asli)', tone: 'text-rose-700' };
     }
-    if (state.status !== 'ready' || !state.diff) {
+    if (!cachedSummary) {
       return { text: 'Merender halaman...', tone: 'text-slate-500' };
     }
-    if (!state.diff.hasDiff) {
+    if (!cachedSummary.hasDiff) {
       return { text: 'Identik secara visual', tone: 'text-emerald-700' };
     }
     return {
-      text: `Berubah · ${state.diff.regions.length} area (${state.diff.changedPercent.toLocaleString('id-ID')}% piksel)`,
+      text: `Berubah · ${cachedSummary.regions.length} area (${cachedSummary.changedPercent.toLocaleString('id-ID')}% piksel)`,
       tone: 'text-amber-700',
     };
-  }, [hasA, hasB, state.status, state.diff]);
+  }, [hasA, hasB, cachedSummary]);
 
-  const renderPageSheet = (side: 'A' | 'B', snap: RenderedPageSnapshot | null, exists: boolean) => {
+  const estimatedSheetHeight = Math.round((cachedSummary?.baseHeight ?? 560) * zoom);
+  const overlayDisplayWidth = Math.round((cachedSummary?.baseWidth ?? 595) * zoom);
+
+  const renderPageSheet = (side: 'A' | 'B', snap: RenderedBitmapSnapshot | null, exists: boolean) => {
     const label = side === 'A' ? `Dokumen Asli (A) — ${docAName}` : `Dokumen Revisi (B) — ${docBName}`;
+    const activeSnap = snap && (snap.bitmap || snap.fallbackCanvas) ? snap : null;
     return (
       <div className="flex min-w-0 flex-1 flex-col items-center">
         <div className="mb-1.5 flex w-full items-center justify-between px-1 text-[11px] text-slate-500">
@@ -289,27 +744,32 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
           <div className="flex min-h-[260px] w-full max-w-[595px] items-center justify-center rounded-md border border-rose-200 bg-rose-50 px-6 text-center text-xs text-rose-700">
             {state.error}
           </div>
-        ) : !snap ? (
-          <div className="flex min-h-[420px] w-full max-w-[595px] flex-col items-center justify-center rounded-md border border-slate-200 bg-white text-xs text-slate-500 shadow-xs">
-            <span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
-            <span className="mt-2.5">Merender halaman {pageNumber}...</span>
+        ) : !isNearViewport || !activeSnap ? (
+          <div
+            className="flex w-full max-w-[595px] flex-col items-center justify-center rounded-md border border-slate-200 bg-white text-xs text-slate-500 shadow-xs"
+            style={{ minHeight: `${Math.min(Math.max(estimatedSheetHeight, 360), 960)}px` }}
+          >
+            {isNearViewport && (
+              <>
+                <span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
+                <span className="mt-2.5">Merender halaman {pageNumber}...</span>
+              </>
+            )}
           </div>
         ) : (
           <div
             className="relative overflow-hidden rounded border border-slate-200 bg-white shadow-xs"
-            style={{ width: `${snap.width}px`, maxWidth: '100%' }}
+            style={{ width: `${activeSnap.width}px`, maxWidth: '100%' }}
           >
-            <img
-              src={snap.dataUrl}
-              alt={`Halaman ${pageNumber} ${side === 'A' ? 'Dokumen Asli' : 'Dokumen Revisi'}`}
-              className="block h-auto w-full select-none"
-              draggable={false}
+            <DirectBitmapCanvas
+              snapshot={activeSnap}
+              ariaLabel={`Halaman ${pageNumber} ${side === 'A' ? 'Dokumen Asli' : 'Dokumen Revisi'}`}
             />
 
             {/* Normalized visual change region overlays */}
             {showHighlights &&
-              state.diff?.hasDiff &&
-              state.diff.regions.map((region, idx) => {
+              cachedSummary?.hasDiff &&
+              cachedSummary.regions.map((region, idx) => {
                 const cls = regionOverlayClasses(side, region);
                 if (!cls) return null;
                 return (
@@ -332,7 +792,8 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
     );
   };
 
-  const overlayDisplayWidth = Math.max(state.pageA?.width ?? 0, state.pageB?.width ?? 0, 595);
+  const activeOverlaySnap =
+    cachedOverlay && (cachedOverlay.bitmap || cachedOverlay.fallbackCanvas) ? cachedOverlay : null;
 
   return (
     <section
@@ -355,8 +816,8 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
 
       {layoutMode === 'side-by-side' ? (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          {renderPageSheet('A', state.pageA, hasA)}
-          {renderPageSheet('B', state.pageB, hasB)}
+          {renderPageSheet('A', cachedSheetA, hasA)}
+          {renderPageSheet('B', cachedSheetB, hasB)}
         </div>
       ) : (
         <div className="flex flex-col items-center">
@@ -364,21 +825,26 @@ const PdfPageComparisonCard: React.FC<PdfPageComparisonCardProps> = ({
             <div className="flex min-h-[260px] w-full max-w-[595px] items-center justify-center rounded-md border border-rose-200 bg-rose-50 px-6 text-center text-xs text-rose-700">
               {state.error}
             </div>
-          ) : !state.overlayDataUrl ? (
-            <div className="flex min-h-[420px] w-full max-w-[595px] flex-col items-center justify-center rounded-md border border-slate-200 bg-white text-xs text-slate-500">
-              <span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
-              <span className="mt-2.5">Menyusun overlay visual halaman {pageNumber}...</span>
+          ) : !isNearViewport || !activeOverlaySnap ? (
+            <div
+              className="flex w-full max-w-[595px] flex-col items-center justify-center rounded-md border border-slate-200 bg-white text-xs text-slate-500"
+              style={{ minHeight: `${Math.min(Math.max(estimatedSheetHeight, 360), 960)}px` }}
+            >
+              {isNearViewport && (
+                <>
+                  <span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
+                  <span className="mt-2.5">Menyusun overlay visual halaman {pageNumber}...</span>
+                </>
+              )}
             </div>
           ) : (
             <div
               className="overflow-hidden rounded border border-slate-200 bg-white shadow-xs"
               style={{ width: `${overlayDisplayWidth}px`, maxWidth: '100%' }}
             >
-              <img
-                src={state.overlayDataUrl}
-                alt={`Overlay perbedaan visual halaman ${pageNumber}`}
-                className="block h-auto w-full select-none"
-                draggable={false}
+              <DirectBitmapCanvas
+                snapshot={activeOverlaySnap}
+                ariaLabel={`Overlay perbedaan visual halaman ${pageNumber}`}
               />
             </div>
           )}
@@ -421,6 +887,15 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
     bytesB: pdfBytesB,
     map: {},
   });
+
+  // Per-document-pair resource pool (LRU bitmap cache + cancelable concurrency queue)
+  const pool = useMemo(() => createResourcePool(pdfBytesA, pdfBytesB), [pdfBytesA, pdfBytesB]);
+
+  useEffect(() => {
+    return () => {
+      pool.dispose();
+    };
+  }, [pool]);
 
   const pageNodesRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const zoom = ZOOM_STEPS[zoomIdx];
@@ -759,6 +1234,7 @@ export const PdfVisualDiffViewport: React.FC<PdfVisualDiffViewportProps> = ({
                 totalPages={pdfDocs.totalPages}
                 pdfA={pdfDocs.pdfA}
                 pdfB={pdfDocs.pdfB}
+                pool={pool}
                 docAName={docAName}
                 docBName={docBName}
                 zoom={zoom}

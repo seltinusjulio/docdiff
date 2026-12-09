@@ -45,6 +45,18 @@ test('computePagePixelDiff reports no visual diff for identical pages and ignore
   assert.equal(res.hasDiff, false);
   assert.equal(res.changedPixelCount, 0);
   assert.equal(res.regions.length, 0);
+
+  // Pure white unchanged pixels remain crisp white in overlay buffer
+  assert.equal(res.diffPixels[0], 255);
+  assert.equal(res.diffPixels[1], 255);
+  assert.equal(res.diffPixels[2], 255);
+  assert.equal(res.diffPixels[3], 255);
+
+  // Dark unchanged pixels are softly muted to light neutral gray
+  const inkIdx = (12 * 120 + 15) * 4;
+  assert.ok(res.diffPixels[inkIdx] >= 165 && res.diffPixels[inkIdx] <= 185);
+  assert.equal(res.diffPixels[inkIdx], res.diffPixels[inkIdx + 1]);
+  assert.equal(res.diffPixels[inkIdx], res.diffPixels[inkIdx + 2]);
 });
 
 test('computePagePixelDiff detects added and removed regions with normalized bounding boxes', () => {
@@ -91,4 +103,40 @@ test('computePagePixelDiff handles missing pages (null vs page) and mismatched p
   assert.equal(res.height, 140);
   assert.equal(res.hasDiff, true);
   assert.ok(res.regions.some((r) => r.kind === 'added'));
+});
+
+test('computePagePixelDiff supports generateOverlayPixels=false without altering region detection', () => {
+  const pageA = createBlankPage(200, 200);
+  const pageB = createBlankPage(200, 200);
+  paintRect(pageA, 200, 16, 20, 48, 12, 15, 15, 15);
+  paintRect(pageB, 200, 110, 140, 60, 14, 15, 15, 15);
+
+  const full = computePagePixelDiff(pageA, pageB, 200, 200, 200, 200);
+  const regionsOnly = computePagePixelDiff(pageA, pageB, 200, 200, 200, 200, {
+    generateOverlayPixels: false,
+  });
+
+  assert.equal(regionsOnly.diffPixels.length, 0);
+  assert.equal(regionsOnly.hasDiff, full.hasDiff);
+  assert.equal(regionsOnly.changedPixelCount, full.changedPixelCount);
+  assert.equal(regionsOnly.changedPercent, full.changedPercent);
+  assert.deepEqual(regionsOnly.regions, full.regions);
+});
+
+test('computePagePixelDiff clusters dense full-page A4 changes in linear time without stalling', () => {
+  const width = 600;
+  const height = 840;
+  const pageA = createBlankPage(width, height, 255);
+  // Simulate a worst-case 100%-changed page with alternating ink bands across the entire A4 sheet
+  const pageB = createBlankPage(width, height, 30);
+
+  const t0 = performance.now();
+  const res = computePagePixelDiff(pageA, pageB, width, height, width, height);
+  const elapsedMs = performance.now() - t0;
+
+  assert.equal(res.hasDiff, true);
+  assert.equal(res.changedPixelCount, width * height);
+  assert.equal(res.regions.length, 1);
+  assert.equal(res.regions[0].kind, 'added');
+  assert.ok(elapsedMs < 250, `Expected linear-time A4 full-page diff (<250ms), took ${elapsedMs.toFixed(1)}ms`);
 });

@@ -1721,6 +1721,7 @@ export async function exportVisualPdfComparison(
         leftImgData ? leftImgData.height : 0,
         rightImgData ? rightImgData.width : 0,
         rightImgData ? rightImgData.height : 0,
+        { generateOverlayPixels: false },
       );
 
       if (leftCanvas && pixelDiff.hasDiff) {

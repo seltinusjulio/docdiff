@@ -1,6 +1,4 @@
 import React, {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -38,9 +36,7 @@ import {
   type VirtualizedDiffHandle,
 } from './VirtualizedDiffViewport';
 
-const PdfVisualDiffViewport = lazy(() =>
-  import('./PdfVisualDiffViewport').then((m) => ({ default: m.PdfVisualDiffViewport })),
-);
+import { PdfVisualDiffViewport } from './PdfVisualDiffViewport';
 
 interface ComparisonWorkspaceProps {
   docA: ParsedDocument;
@@ -740,21 +736,12 @@ export const ComparisonWorkspace: React.FC<ComparisonWorkspaceProps> = ({
 
         {/* Active Viewport: Full-Page Rendered PDF Visual Diff OR Structured Virtualized Diff */}
         {effectiveViewMode === 'visual' && docA.rawPdfBytes && docB.rawPdfBytes ? (
-          <Suspense
-            fallback={
-              <div className="flex flex-1 flex-col items-center justify-center bg-slate-100/80 text-xs text-slate-600">
-                <span className="h-6 w-6 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
-                <p className="mt-3 font-medium text-slate-800">Menyiapkan tampilan halaman PDF...</p>
-              </div>
-            }
-          >
-            <PdfVisualDiffViewport
-              pdfBytesA={docA.rawPdfBytes}
-              pdfBytesB={docB.rawPdfBytes}
-              docAName={docA.fileName}
-              docBName={docB.fileName}
-            />
-          </Suspense>
+          <PdfVisualDiffViewport
+            pdfBytesA={docA.rawPdfBytes}
+            pdfBytesB={docB.rawPdfBytes}
+            docAName={docA.fileName}
+            docBName={docB.fileName}
+          />
         ) : (
           <VirtualizedDiffViewport
             ref={viewportRef}

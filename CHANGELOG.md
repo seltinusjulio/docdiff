@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.8.2] - 2026-12-09
+
+### Diubah
+- **assets**: Add AI Studio reference images. (`23e85ac`)
+
 ## [0.8.1] - 2026-12-08
 
 ### Diubah

@@ -8,16 +8,26 @@ import type {
   VisualDiffWorkerResponse,
 } from './pdfVisualDiffWorker';
 
+const WORKER_TASK_TIMEOUT_MS = 15_000;
+
 interface PendingVisualTask {
   resolve: (result: PageVisualDiffResult) => void;
   reject: (err: Error) => void;
   fallback: () => PageVisualDiffResult;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 let workerInstance: Worker | null = null;
 let workerFailed = false;
 let nextRequestId = 1;
 const pending = new Map<number, PendingVisualTask>();
+
+function clearTaskTimer(task: PendingVisualTask): void {
+  if (task.timer !== null) {
+    clearTimeout(task.timer);
+    task.timer = null;
+  }
+}
 
 function failWorkerAndFallback(): void {
   workerFailed = true;
@@ -28,6 +38,7 @@ function failWorkerAndFallback(): void {
   pending.clear();
 
   for (const task of tasks) {
+    clearTaskTimer(task);
     try {
       task.resolve(task.fallback());
     } catch (err) {
@@ -50,6 +61,7 @@ function getVisualWorker(): Worker | null {
         const task = pending.get(res.id);
         if (!task) return;
         pending.delete(res.id);
+        clearTaskTimer(task);
         if (res.ok) {
           task.resolve({
             width: res.width,
@@ -82,6 +94,8 @@ function getVisualWorker(): Worker | null {
 /**
  * Runs `computePagePixelDiff` in a dedicated Web Worker using zero-copy Transferable
  * ArrayBuffers so heavy PDF overlay comparisons never block the UI thread.
+ * Includes a per-request watchdog timeout and safe rejection/fallback if the worker
+ * stalls or fails, guaranteeing caller Promises can never hang indefinitely.
  *
  * NOTE: After calling this function, `oldData` and `newData` buffers may be detached
  * (transferred to the worker) and must not be read again by the caller.
@@ -125,17 +139,25 @@ export async function computePagePixelDiffAsync(
         ? (newData.buffer as ArrayBuffer)
         : (newData.slice().buffer as ArrayBuffer);
 
+  const hadOld = oldBuf !== null && oldBuf.byteLength > 0;
+  const hadNew = newBuf !== null && newBuf.byteLength > 0;
   const id = nextRequestId++;
   const transferList: Transferable[] = [];
   if (oldBuf) transferList.push(oldBuf);
   if (newBuf && newBuf !== oldBuf) transferList.push(newBuf);
 
   return new Promise<PageVisualDiffResult>((resolve, reject) => {
-    pending.set(id, {
+    const task: PendingVisualTask = {
       resolve,
       reject,
-      fallback: () =>
-        computePagePixelDiff(
+      timer: null,
+      fallback: () => {
+        const oldDetached = hadOld && (!oldBuf || oldBuf.byteLength === 0);
+        const newDetached = hadNew && (!newBuf || newBuf.byteLength === 0);
+        if (oldDetached || newDetached) {
+          throw new Error('Proses analisis piksel terhenti. Silakan muat ulang halaman.');
+        }
+        return computePagePixelDiff(
           oldBuf && oldBuf.byteLength > 0 ? new Uint8ClampedArray(oldBuf) : null,
           newBuf && newBuf.byteLength > 0 ? new Uint8ClampedArray(newBuf) : null,
           oldWidth,
@@ -143,8 +165,20 @@ export async function computePagePixelDiffAsync(
           newWidth,
           newHeight,
           options,
-        ),
-    });
+        );
+      },
+    };
+
+    task.timer = setTimeout(() => {
+      if (!pending.has(id)) return;
+      pending.delete(id);
+      clearTaskTimer(task);
+      // Reset worker if it stalled so subsequent retries start clean or fall back
+      failWorkerAndFallback();
+      reject(new Error('Analisis visual halaman melewati batas waktu. Silakan muat ulang halaman.'));
+    }, WORKER_TASK_TIMEOUT_MS);
+
+    pending.set(id, task);
 
     const req: VisualDiffWorkerRequest = {
       id,
@@ -160,7 +194,8 @@ export async function computePagePixelDiffAsync(
     try {
       worker.postMessage(req, transferList);
     } catch {
-      pending.delete(id);
+      // Keep `id` inside `pending` so `failWorkerAndFallback` resolves via safe main-thread fallback
+      // instead of stranding the returned Promise forever.
       failWorkerAndFallback();
     }
   });

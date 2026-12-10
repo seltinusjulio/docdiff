@@ -1,12 +1,13 @@
 /**
- * Lightweight LRU cache for GPU/bitmap resources (such as ImageBitmap snapshots)
- * with deterministic eviction callbacks (e.g. `bitmap.close()`) so multi-page
- * PDF inspection keeps memory strictly bounded.
+ * Pin-aware LRU cache for GPU/bitmap resources (such as ImageBitmap snapshots)
+ * with deterministic eviction callbacks and ref-counted pinning so currently
+ * visible PDF pages are NEVER evicted while displayed on screen.
  */
 export class LruResourceCache<K, V> {
   private readonly maxEntries: number;
   private readonly onEvict?: (value: V, key: K) => void;
   private readonly store = new Map<K, V>();
+  private readonly pinCounts = new Map<K, number>();
 
   constructor(maxEntries: number, onEvict?: (value: V, key: K) => void) {
     this.maxEntries = Math.max(1, maxEntries);
@@ -19,6 +20,26 @@ export class LruResourceCache<K, V> {
 
   has(key: K): boolean {
     return this.store.has(key);
+  }
+
+  isPinned(key: K): boolean {
+    return (this.pinCounts.get(key) ?? 0) > 0;
+  }
+
+  /** Pin a key so it cannot be evicted while displayed in the viewport. */
+  pin(key: K): void {
+    this.pinCounts.set(key, (this.pinCounts.get(key) ?? 0) + 1);
+  }
+
+  /** Release one pin reference and trim excess unpinned entries if over capacity. */
+  unpin(key: K): void {
+    const count = this.pinCounts.get(key) ?? 0;
+    if (count <= 1) {
+      this.pinCounts.delete(key);
+      this.evictUnpinnedOverflow();
+    } else {
+      this.pinCounts.set(key, count - 1);
+    }
   }
 
   /** Read entry without mutating LRU order (safe during React render). */
@@ -44,31 +65,36 @@ export class LruResourceCache<K, V> {
       }
     }
     this.store.set(key, value);
-
-    while (this.store.size > this.maxEntries) {
-      const oldest = this.store.entries().next().value;
-      if (!oldest) break;
-      const [evictKey, evictVal] = oldest;
-      this.store.delete(evictKey);
-      this.onEvict?.(evictVal, evictKey);
-    }
+    this.evictUnpinnedOverflow(key);
   }
 
   delete(key: K): boolean {
     const existing = this.store.get(key);
     if (existing === undefined) return false;
     this.store.delete(key);
+    this.pinCounts.delete(key);
     this.onEvict?.(existing, key);
     return true;
   }
 
   clear(): void {
+    this.pinCounts.clear();
     if (this.onEvict) {
       for (const [key, value] of this.store.entries()) {
         this.onEvict(value, key);
       }
     }
     this.store.clear();
+  }
+
+  private evictUnpinnedOverflow(protectedKey?: K): void {
+    if (this.store.size <= this.maxEntries) return;
+    for (const [evictKey, evictVal] of Array.from(this.store.entries())) {
+      if (this.store.size <= this.maxEntries) break;
+      if (evictKey === protectedKey || this.isPinned(evictKey)) continue;
+      this.store.delete(evictKey);
+      this.onEvict?.(evictVal, evictKey);
+    }
   }
 }
 
@@ -79,9 +105,121 @@ export class RenderCancelledError extends Error {
   }
 }
 
+export class RenderTimeoutError extends Error {
+  constructor(message = 'Render halaman melebihi batas waktu') {
+    super(message);
+    this.name = 'RenderTimeoutError';
+  }
+}
+
+/**
+ * Single-truth integer CSS pixel geometry for a PDF sheet at a given zoom level.
+ * Shared across locked skeletons, retained snapshots, and crisp bitmaps so
+ * placeholder -> loaded transitions and zoom changes never cause 1-2px height jitter.
+ */
+export function computeLockedSheetDimensions(
+  baseWidth: number,
+  baseHeight: number,
+  zoom: number,
+): { widthPx: number; heightPx: number; aspectRatio: string } {
+  const safeW = Number.isFinite(baseWidth) && baseWidth > 50 ? baseWidth : 595;
+  const safeH = Number.isFinite(baseHeight) && baseHeight > 50 ? baseHeight : 842;
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const widthPx = Math.max(1, Math.round(safeW * safeZoom));
+  const heightPx = Math.max(1, Math.round(safeH * safeZoom));
+  return {
+    widthPx,
+    heightPx,
+    aspectRatio: `${widthPx} / ${heightPx}`,
+  };
+}
+
+/**
+ * Deduplicates concurrent async operations keyed by `K` (single-flight).
+ * Multiple callers waiting on the same key share one underlying execution;
+ * the underlying AbortController is only aborted when ALL callers cancel.
+ */
+export class SingleFlightCoordinator<K, T> {
+  private readonly flights = new Map<
+    K,
+    {
+      controller: AbortController;
+      waiters: number;
+      promise: Promise<T>;
+    }
+  >();
+
+  get activeCount(): number {
+    return this.flights.size;
+  }
+
+  run(
+    key: K,
+    task: (signal: AbortSignal) => Promise<T>,
+  ): { promise: Promise<T>; cancel: () => void } {
+    let flight = this.flights.get(key);
+    if (!flight) {
+      const controller = new AbortController();
+      let started: Promise<T>;
+      try {
+        started = Promise.resolve(task(controller.signal));
+      } catch (err) {
+        started = Promise.reject(err);
+      }
+      const basePromise = started.finally(() => {
+        if (this.flights.get(key)?.controller === controller) {
+          this.flights.delete(key);
+        }
+      });
+      // Prevent unhandled rejection if all waiters detach before failure settles
+      basePromise.catch(() => {});
+      flight = { controller, waiters: 0, promise: basePromise };
+      this.flights.set(key, flight);
+    }
+
+    const currentFlight = flight;
+    currentFlight.waiters += 1;
+
+    let waiterCancelled = false;
+    let rejectWaiter: ((err: unknown) => void) | null = null;
+
+    const promise = new Promise<T>((resolve, reject) => {
+      rejectWaiter = reject;
+      currentFlight.promise.then(
+        (val) => {
+          if (!waiterCancelled) resolve(val);
+        },
+        (err) => {
+          if (!waiterCancelled) reject(err);
+        },
+      );
+    });
+
+    const cancel = () => {
+      if (waiterCancelled) return;
+      waiterCancelled = true;
+      currentFlight.waiters = Math.max(0, currentFlight.waiters - 1);
+      if (currentFlight.waiters === 0) {
+        currentFlight.controller.abort();
+      }
+      rejectWaiter?.(new RenderCancelledError());
+    };
+
+    return { promise, cancel };
+  }
+
+  abortAll(): void {
+    for (const flight of this.flights.values()) {
+      flight.controller.abort();
+    }
+    this.flights.clear();
+  }
+}
+
 interface QueuedEntry<T> {
   id: number;
   priority: number;
+  timeoutMs: number;
   controller: AbortController;
   cancelled: boolean;
   task: (signal: AbortSignal) => Promise<T>;
@@ -90,9 +228,8 @@ interface QueuedEntry<T> {
 }
 
 /**
- * Concurrency-limited, priority-ordered, cancelable task queue.
- * Prevents scrolling through large PDFs from flooding the browser with
- * dozens of simultaneous page.render() + pixel-diff jobs.
+ * Concurrency-limited, priority-ordered, cancelable task queue with optional
+ * per-task watchdog timeout so no stalled PDF render can block the queue forever.
  */
 export class CancelableRenderQueue {
   private readonly concurrency: number;
@@ -115,6 +252,7 @@ export class CancelableRenderQueue {
   enqueue<T>(
     task: (signal: AbortSignal) => Promise<T>,
     priority = 0,
+    timeoutMs = 0,
   ): { promise: Promise<T>; cancel: () => void } {
     const controller = new AbortController();
     let entryRef: QueuedEntry<T> | null = null;
@@ -123,6 +261,7 @@ export class CancelableRenderQueue {
       const entry: QueuedEntry<T> = {
         id: this.nextId++,
         priority,
+        timeoutMs: Math.max(0, timeoutMs),
         controller,
         cancelled: false,
         task,
@@ -177,24 +316,50 @@ export class CancelableRenderQueue {
       }
 
       this.activeCount++;
+      let settled = false;
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = (cb: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        cb();
+        this.activeCount--;
+        this.pump();
+      };
+
+      if (entry.timeoutMs > 0) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          entry.controller.abort();
+          finish(() => entry.reject(new RenderTimeoutError()));
+        }, entry.timeoutMs);
+      }
+
       Promise.resolve()
         .then(() => entry.task(entry.controller.signal))
         .then(
           (result) => {
-            if (entry.cancelled || entry.controller.signal.aborted) {
-              entry.reject(new RenderCancelledError());
-            } else {
-              entry.resolve(result);
-            }
+            finish(() => {
+              if (timedOut) return;
+              if (entry.cancelled || entry.controller.signal.aborted) {
+                entry.reject(new RenderCancelledError());
+              } else {
+                entry.resolve(result);
+              }
+            });
           },
           (err) => {
-            entry.reject(entry.cancelled ? new RenderCancelledError() : err);
+            finish(() => {
+              if (timedOut) return;
+              entry.reject(entry.cancelled ? new RenderCancelledError() : err);
+            });
           },
-        )
-        .finally(() => {
-          this.activeCount--;
-          this.pump();
-        });
+        );
     }
   }
 }

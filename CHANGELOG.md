@@ -2,6 +2,11 @@
 
 Semua perubahan penting pada **DocDiff** dicatat di berkas ini mengikuti format [Keep a Changelog](https://keepachangelog.com/id/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [0.13.0] - 2026-12-10
+
+### Ditambahkan
+- **pdf**: Add pin-aware LRU cache and robust timeout handling. (`a6caae0`)
+
 ## [0.12.0] - 2026-12-09
 
 ### Ditambahkan
